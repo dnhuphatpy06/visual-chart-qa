@@ -1,0 +1,79 @@
+# Danh sach preset MLLM manh tieng Viet (ho tro ca API lan Open-source local tren Kaggle)
+
+models:
+  # ========================
+  # NHOM 1: API MLLMs
+  # ========================
+  gemini_2_5_flash:
+    backend: gemini
+    model_name: gemini-2.5-flash
+    api_key_env: GEMINI_API_KEY
+    temperature: 0.0
+    max_tokens: 2048
+    notes: "Manh tieng Viet va thi giac bieu do, toc do nhanh, chi phi thap"
+
+  gemini_2_0_flash:
+    backend: gemini
+    model_name: gemini-2.0-flash
+    api_key_env: GEMINI_API_KEY
+    temperature: 0.0
+    max_tokens: 2048
+    notes: "Baseline dong thoi co trong paper ChartAgent"
+
+  gpt_4o_mini:
+    backend: openai
+    model_name: gpt-4o-mini
+    api_key_env: OPENAI_API_KEY
+    temperature: 0.0
+    max_tokens: 2048
+    notes: "Re hon GPT-4o >15 lan (~$0.025/mau), co trong thi nghiem plug-and-play cua paper"
+
+  gpt_4o:
+    backend: openai
+    model_name: gpt-4o-2024-08-06
+    api_key_env: OPENAI_API_KEY
+    temperature: 0.0
+    max_tokens: 2048
+    notes: "Base MLLM goc trong paper ChartAgent"
+
+  openrouter_qwen25_vl_72b:
+    backend: openai_compatible
+    model_name: qwen/qwen2.5-vl-72b-instruct
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    temperature: 0.0
+    max_tokens: 2048
+    notes: "Open-source hang nang manh tieng Viet & OCR, goi qua OpenRouter khong ton GPU local"
+
+  # ============================================
+  # NHOM 2: OPEN-SOURCE LOCAL MLLMs (Kaggle/Colab)
+  # ============================================
+  qwen25_vl_7b_local:
+    backend: local_hf
+    family: qwen2_5_vl
+    model_name: Qwen/Qwen2.5-VL-7B-Instruct
+    device: cuda:0
+    load_in_4bit: true
+    temperature: 0.0
+    max_tokens: 1024
+    notes: "Lua chon open-source hang dau cho tieng Viet + bieu do; chay tot tren Kaggle T4 (4-bit)"
+
+  internvl3_8b_local:
+    backend: local_hf
+    family: internvl
+    model_name: OpenGVLab/InternVL3-8B
+    device: cuda:0
+    load_in_4bit: true
+    temperature: 0.0
+    max_tokens: 1024
+    notes: "Da ngon ngu va doc bieu do manh, co mat trong bang baseline cua paper"
+
+  vintern_3b_local:
+    backend: local_hf
+    family: internvl
+    model_name: 5CD-AI/Vintern-3B-beta
+    device: cuda:0
+    load_in_4bit: true
+    temperature: 0.0
+    max_tokens: 1024
+    notes: "Model VLM chuyen biet cho tieng Viet (cung nhom 5CD-AI), rat nhe cho Kaggle 1xT4"

@@ -226,3 +226,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Model checkpoints, weights & experiment outputs
+weights/
+checkpoints/
+outputs/
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.safetensors
+.DS_Store
+Thumbs.db
+

@@ -1,0 +1,50 @@
+# Cau hinh chung cho du an Visual Chart QA (ChartAgent phien ban tieng Viet)
+
+project:
+  name: visual-chart-qa
+  seed: 42
+  language: vi
+  output_dir: outputs
+
+paths:
+  archive_dir: archive
+  chartqa_images_root: archive/ChartQA-Dataset/ChartQA-Dataset
+  chartqa_vn_root: archive/ChartQA-VietnameseTranslate/ChartQA-VietnameseTranslate
+  sharegpt_vn_json: archive/ChartQA-5CD-AIViet-ShareGPT-4o-Text-VQA.json
+  splits_dir: data/splits
+  sam_checkpoint: weights/sam_vit_h_4b8939.pth
+
+agent:
+  # Model mac dinh (xem chi tiet preset trong configs/models.yaml)
+  orchestrator_model: gemini_2_5_flash
+  reasoning_model: gemini_2_5_flash
+  max_steps: 15
+  temperature: 0.0
+  enable_smart_routing: true
+  enable_visual_self_verification: true
+  enable_fallback: true
+  use_few_shot_icl: true
+  save_intermediate_images: true
+
+tools:
+  # Tren Kaggle 2xT4: dat cuda:0 cho open-source MLLM, cuda:1 cho SAM + EasyOCR
+  # Tren 1 GPU hoac khi dung API MLLM: dat cuda:0 (tu dong lui ve cpu neu khong co GPU)
+  device: cuda:0
+  sam_model_type: vit_h
+  sam_min_area: 5000
+  sam_iou_thresh_unique: 0.90
+  sam_iou_thresh_composite: 0.98
+  sam_white_ratio_thresh: 0.95
+  ocr_primary: tesseract
+  ocr_fallback: easyocr
+  # Ho tro ca tieng Viet va tieng Anh vi bieu do goc co nhan tieng Anh
+  tesseract_lang: vie+eng
+  easyocr_langs: ["vi", "en"]
+  axis_threshold: 0.20
+
+evaluation:
+  relative_tolerance: 0.05
+  multi_tolerances: [0.001, 0.01, 0.03, 0.05, 0.10, 0.15]
+  use_llm_normalizer: false
+  normalizer_model: gemini_2_5_flash
+  enable_vi_en_label_mapping: true

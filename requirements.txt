@@ -1,0 +1,29 @@
+# Core
+numpy>=1.24.0
+pandas>=2.0.0
+pillow>=10.0.0
+opencv-python-headless>=4.8.0
+pyyaml>=6.0.1
+python-dotenv>=1.0.0
+tqdm>=4.66.0
+matplotlib>=3.8.0
+
+# Vision & OCR tools (ChartAgent perception stack)
+torch>=2.1.0
+torchvision>=0.16.0
+segment-anything>=1.0
+easyocr>=1.7.1
+pytesseract>=0.3.10
+rapidfuzz>=3.6.0
+
+# API MLLM clients
+openai>=1.50.0
+google-genai>=1.0.0
+
+# Open-source local MLLMs (Kaggle / Colab GPU)
+transformers>=4.49.0
+accelerate>=1.0.0
+bitsandbytes>=0.44.0
+qwen-vl-utils>=0.0.8
+timm>=1.0.0
+einops>=0.8.0
