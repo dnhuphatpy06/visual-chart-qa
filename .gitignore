@@ -1,3 +1,8 @@
+# Local datasets & reference PDFs hiện có trong project
+archive/
+2026.acl-long.843.pdf
+LM-code_requirements.pdf
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
