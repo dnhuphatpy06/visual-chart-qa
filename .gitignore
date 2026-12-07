@@ -1,5 +1,8 @@
 # Local datasets & reference PDFs hiện có trong project
 archive/
+# Benchmark tải bằng scripts/download_benchmarks.py (không commit)
+data/ChartBench/
+data/ChartX/
 2026.acl-long.843.pdf
 LM-code_requirements.pdf
 

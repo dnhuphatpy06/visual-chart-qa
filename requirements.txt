@@ -9,8 +9,6 @@ tqdm>=4.66.0
 matplotlib>=3.8.0
 
 # Vision & OCR tools (ChartAgent perception stack)
-torch>=2.1.0
-torchvision>=0.16.0
 segment-anything>=1.0
 easyocr>=1.7.1
 pytesseract>=0.3.10
@@ -21,7 +19,7 @@ openai>=1.50.0
 google-genai>=1.0.0
 
 # Open-source local MLLMs (Kaggle / Colab GPU)
-transformers>=4.49.0
+transformers>=4.57.0
 accelerate>=1.0.0
 bitsandbytes>=0.44.0
 qwen-vl-utils>=0.0.8
