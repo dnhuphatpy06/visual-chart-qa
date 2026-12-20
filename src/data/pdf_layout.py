@@ -8,6 +8,7 @@ Luồng: PDF -> render từng trang (PyMuPDF) -> DocLayout-YOLO -> bbox nhãn ``
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
 
 from PIL import Image
@@ -27,6 +28,32 @@ class Detection:
     bbox: tuple[int, int, int, int]  # x1, y1, x2, y2
 
 
+class ChartType(str, Enum):
+    """Loại biểu đồ (khớp danh sách ở ``prompts/metadata_prompt.py``)."""
+
+    BAR = "bar chart"
+    STACKED_BAR = "stacked bar chart"
+    LINE = "line chart"
+    PIE = "pie chart"
+    BOX = "box plot"
+    AREA = "area chart"
+    SCATTER = "scatter plot"
+    RADIAL_BAR = "radial bar chart"
+    COMBINATION = "combination chart"
+    OTHER = "other"  # là biểu đồ nhưng không thuộc các loại trên
+
+    @classmethod
+    def parse(cls, value: str | None) -> "ChartType | None":
+        """Chuẩn hóa chuỗi (đầu ra LLM) về ``ChartType``; không nhận ra -> ``OTHER``."""
+        if not value:
+            return None
+        v = value.strip().lower().replace("_", " ")
+        for member in cls:
+            if member.value == v:
+                return member
+        return cls.OTHER
+
+
 @dataclass
 class FigureCrop:
     """Một ảnh Figure đã cắt từ PDF."""
@@ -42,9 +69,16 @@ class FigureCrop:
     context_before: str = ""
     context_after: str = ""
     text_source: str = ""  # "text_layer" | "ocr" | "" (không lấy context)
+    # Do LLM nhỏ điền ở bước sau; None = chưa xử lý.
+    condensed_context: str = ""  # context thu gọn: chỉ giữ thông tin liên quan tới ảnh
+    context_relevant: bool | None = None  # context (caption/trước/sau) có liên quan tới ảnh không
+    is_chart: bool | None = None  # ảnh có phải biểu đồ không
+    chart_type: ChartType | None = None  # loại biểu đồ (chỉ có nghĩa khi is_chart=True)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        d["chart_type"] = self.chart_type.value if self.chart_type else None
+        return d
 
 
 class DocLayoutDetector:
