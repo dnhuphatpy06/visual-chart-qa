@@ -209,6 +209,7 @@ class ReActLoop:
         """
         n_tool_calls = n_tool_errors = n_exec_errors = 0
         last_reply = ""
+        prev_code: str | None = None
         for step in range(self.max_steps):
             try:
                 reply_raw = traced_generate(
@@ -254,6 +255,13 @@ class ReActLoop:
             send = [resize_for_mllm(img, self.image_max_side) for img in send]
             n_produced = len(res.displayed_images) + len(res.tool_visuals)
             obs = self.protocol.observation(res, n_produced if not self.visual_feedback else len(send), self.visual_feedback)
+            norm_code = code.strip()
+            if prev_code is not None and norm_code == prev_code:
+                obs += (
+                    "\nNote: You just executed the exact same code as the previous step. "
+                    "Do NOT repeat it — either write different code (with print()/display()) or output your final answer now."
+                )
+            prev_code = norm_code
             saved_all = []
             if self.trace is not None:
                 saved_all = [p for p in (self.trace.save_image(img, f"step{step}_display{i}") for i, img in enumerate(res.displayed_images)) if p]

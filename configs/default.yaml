@@ -49,7 +49,7 @@ agent:
   intermediate_image_max_side: 896    # cạnh dài tối đa ảnh trung gian khi gửi cho MLLM
   tool_image_max_side: 2000           # ảnh gốc lớn hơn sẽ được thu nhỏ trước khi đưa vào tool
   max_new_tokens_per_step: 768
-  stop_sequences: ["OBSERVATION:", "\nObservation:"]
+  stop_sequences: ["OBSERVATION:", "\nObservation:", "Observation:"]
   exec_timeout_sec: 180               # giới hạn thời gian 1 khối code (chỉ áp dụng trên Linux)
   max_stdout_chars: 2500
   # Khi hết max_steps: "fallback" (gọi MLLM trả lời trực tiếp) | "force_answer" (yêu cầu agent chốt đáp án)

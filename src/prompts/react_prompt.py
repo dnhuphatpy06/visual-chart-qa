@@ -58,8 +58,16 @@ _ACTION_RULES_VI = {
 - Dòng cuối phải là: Final Answer: <một từ, con số hoặc cụm từ ngắn>""",
 }
 
-REACT_OBS_SUCCESS_EN = "Observation: {stdout}{image_note}"
-REACT_OBS_SUCCESS_VI = "Observation: {stdout}{image_note}"
+REACT_OBS_SUCCESS_EN = (
+    "Observation: {stdout}{image_note}\n"
+    "Continue with the next Thought and Action, or if you have the answer, reply ONLY with "
+    "Final Answer: <answer> (without a code block)."
+)
+REACT_OBS_SUCCESS_VI = (
+    "Observation: {stdout}{image_note}\n"
+    "Tiếp tục Thought và Action tiếp theo, hoặc nếu đã có đáp án, chỉ trả lời "
+    "Final Answer: <đáp án> (không kèm khối code)."
+)
 REACT_OBS_IMAGE_NOTE_EN = "\n({n} image(s) attached.)"
 REACT_OBS_IMAGE_NOTE_VI = "\n(Đính kèm {n} ảnh.)"
 REACT_OBS_ERROR_EN = "Observation: Error: {error}"
@@ -107,4 +115,10 @@ def react_observation(stdout: str, n_images: int, error: str | None, lang: str =
     if error:
         return (REACT_OBS_ERROR_VI if vi else REACT_OBS_ERROR_EN).format(error=error)
     note = (REACT_OBS_IMAGE_NOTE_VI if vi else REACT_OBS_IMAGE_NOTE_EN).format(n=n_images) if n_images else ""
-    return (REACT_OBS_SUCCESS_VI if vi else REACT_OBS_SUCCESS_EN).format(stdout=stdout.strip() or "(no output)", image_note=note)
+    empty = (
+        "(không có output — dùng print(...) để in giá trị)"
+        if vi
+        else "(no output — use print(...) to inspect values)"
+    )
+    out = stdout.strip() or (empty if not n_images else "(image displayed)")
+    return (REACT_OBS_SUCCESS_VI if vi else REACT_OBS_SUCCESS_EN).format(stdout=out, image_note=note)
