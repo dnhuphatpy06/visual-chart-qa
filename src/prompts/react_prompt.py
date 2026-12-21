@@ -42,7 +42,8 @@ _ACTION_RULES_EN = {
 - Stop after the Action: the system returns the Observation (printed output). Do not write the Observation yourself.
 - The final line must be: Final Answer: <single word, number or short phrase>""",
     "basic": """Action rules:
-- An Action is ONE ```python``` code block that is executed for you. The chart is stored in `chart_image` (PIL image). The image tools below are pre-loaded; call display(img) to look at a cropped/zoomed region (it is attached to the Observation).
+- An Action is ONE ```python``` code block that is executed for you. The chart is ALREADY loaded in the Python variable `chart_image` (PIL Image) — do NOT call `Image.open(...)`! Use `chart_image.size` if you need `(width, height)`.
+- The image tools below are pre-loaded; call display(img) to look at a cropped/zoomed region (it is attached to the Observation).
 - Stop after the Action: the system returns the Observation. Do not write the Observation yourself.
 - The final line must be: Final Answer: <single word, number or short phrase>""",
 }
@@ -53,7 +54,8 @@ _ACTION_RULES_VI = {
 - Dừng sau Action: hệ thống sẽ trả Observation (kết quả in ra). Không tự viết Observation.
 - Dòng cuối phải là: Final Answer: <một từ, con số hoặc cụm từ ngắn>""",
     "basic": """Quy tắc Action:
-- Mỗi Action là MỘT khối ```python``` sẽ được thực thi. Biểu đồ lưu trong `chart_image` (ảnh PIL). Các tool ảnh bên dưới đã được nạp sẵn; gọi display(img) để xem vùng đã cắt/phóng to (ảnh được gửi kèm Observation).
+- Mỗi Action là MỘT khối ```python``` sẽ được thực thi. Biểu đồ ĐÃ được nạp sẵn trong biến Python `chart_image` (ảnh PIL) — KHÔNG gọi `Image.open(...)`! Dùng `chart_image.size` nếu cần `(width, height)`.
+- Các tool ảnh bên dưới đã được nạp sẵn; gọi display(img) để xem vùng đã cắt/phóng to (ảnh được gửi kèm Observation).
 - Dừng sau Action: hệ thống sẽ trả Observation. Không tự viết Observation.
 - Dòng cuối phải là: Final Answer: <một từ, con số hoặc cụm từ ngắn>""",
 }

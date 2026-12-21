@@ -86,6 +86,13 @@ class LoopResult:
     notes: list[str] = field(default_factory=list)
 
 
+def _normalize_code(code: str) -> str:
+    """Bỏ dòng trống và dòng chỉ có chú thích `#` để phát hiện code lặp lại."""
+    return "\n".join(
+        ln.strip() for ln in code.splitlines() if ln.strip() and not ln.lstrip().startswith("#")
+    )
+
+
 def prune_images(messages: list[MultimodalMessage], keep_last: int) -> list[MultimodalMessage]:
     """Tạo bản sao hội thoại chỉ giữ ảnh của tin nhắn đầu tiên có ảnh (ảnh biểu đồ gốc) và
     `keep_last` ảnh trung gian gần nhất.
@@ -255,7 +262,7 @@ class ReActLoop:
             send = [resize_for_mllm(img, self.image_max_side) for img in send]
             n_produced = len(res.displayed_images) + len(res.tool_visuals)
             obs = self.protocol.observation(res, n_produced if not self.visual_feedback else len(send), self.visual_feedback)
-            norm_code = code.strip()
+            norm_code = _normalize_code(code)
             if prev_code is not None and norm_code == prev_code:
                 obs += (
                     "\nNote: You just executed the exact same code as the previous step. "

@@ -153,6 +153,32 @@ def _time_limit(seconds: float):
         signal.signal(signal.SIGALRM, old)
 
 
+@contextlib.contextmanager
+def _fallback_image_open(chart_image: Image.Image | None):
+    """Nếu agent gọi `Image.open('chart.png')` cho file không tồn tại, trả về `chart_image` đã nạp sẵn.
+
+    Chỉ bật khi `chart_image` có trong namespace (tắt ở E4 `toolset="none"` để cô lập hoàn toàn ảnh).
+    """
+    if chart_image is None:
+        yield
+        return
+    real_open = Image.open
+
+    def _safe_open(fp: Any, *args: Any, **kwargs: Any) -> Image.Image:
+        try:
+            return real_open(fp, *args, **kwargs)
+        except FileNotFoundError:
+            if isinstance(fp, (str, bytes)) or hasattr(fp, "__fspath__"):
+                return chart_image.copy()
+            raise
+
+    Image.open = _safe_open  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        Image.open = real_open  # type: ignore[assignment]
+
+
 class PythonToolExecutor:
     """Phiên notebook giữ trạng thái biến giữa các bước ReAct."""
 
@@ -230,7 +256,7 @@ class PythonToolExecutor:
         with capture_tool_calls() as log:
             try:
                 compiled = compile(code, "<agent_cell>", "exec")
-                with contextlib.redirect_stdout(buf), _time_limit(self.timeout_sec):
+                with contextlib.redirect_stdout(buf), _time_limit(self.timeout_sec), _fallback_image_open(self.namespace.get("chart_image")):
                     exec(compiled, self.namespace)  # noqa: S102 - môi trường thực thi của agent
             except (Exception, SystemExit) as exc:  # noqa: BLE001 - mọi lỗi đều trả về cho agent (Ctrl+C vẫn dừng)
                 error = _concise_error(exc, code)
