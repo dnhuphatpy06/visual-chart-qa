@@ -7,30 +7,26 @@ Hệ thống hỏi đáp biểu đồ đa phương thức hướng tiếng Việ
 ```text
 visual-chart-qa/
 ├── configs/
-│   ├── default.yaml                  # Cấu hình chung (seed, SAM, OCR vi+en, Smart Routing, ngưỡng 5%)
-│   └── models.yaml                   # Preset các MLLM mạnh tiếng Việt (API & Open-source local)
-├── doc/
-│   └── chartagent_paper_summary.md   # Knowledge Base tóm lược toàn bộ bài báo ChartAgent
-├── data/
-│   ├── README.md                     # Hướng dẫn cấu trúc thư mục dữ liệu archive/
-│   └── splits/                       # Manifest nhỏ cố định seed (val_dev, test_eval, test_owid_oecd)
+│   ├── default.yaml          # cấu hình chung: agent (max_steps, routing, ICL, ...), tools (SAM/OCR), evaluation, runtime
+│   ├── models.yaml           # preset MLLM: API (Gemini/OpenAI/OpenRouter) và local HF (Qwen2.5-VL, ChartInstruct, ChartGemma, InternVL)
+│   └── experiments.yaml      # định nghĩa thí nghiệm E1–E7 (hệ thống, toolset, model, ghi đè cấu hình, notebook)
 ├── src/
-│   ├── config.py                     # Nạp cấu hình YAML và biến môi trường .env
-│   ├── mllm/                         # Lớp MLLM thống nhất (Gemini, OpenAI/OpenRouter, Qwen2.5-VL/InternVL local)
-│   ├── prompts/                      # Prompt tiếng Việt: Metadata, ReAct, Few-shot ICL, Baseline Zero-shot/CoT
-│   ├── tools/                        # 16 công cụ thị giác & số học (7 Universal + 9 Chart-specific) + SAM/OCR loader
-│   ├── agent/                        # Orchestrator (Smart Routing), Python Sandbox Executor, ChartAgent loop + Fallback
-│   ├── data/                         # Trình nạp ChartQA-VietnameseTranslate, lọc nhiễu dịch máy, lấy mẫu phân tầng
-│   └── evaluation/                   # Chuẩn hóa đáp án song ngữ Việt–Anh và Relaxed Accuracy (ngưỡng 5%)
-├── scripts/
-│   ├── prepare_vn_splits.py          # Quét dữ liệu, lọc nhiễu và xuất manifest vào data/splits/
-│   ├── run_baseline.py               # Chạy Baseline Zero-shot / CoT
-│   ├── run_chartagent.py             # Chạy ChartAgent đầy đủ (lưu trajectory và độ trễ)
-│   └── evaluate_results.py           # Chấm điểm, phân tích theo nhóm và xuất lỗi cho Error Analysis
-├── notebooks/
-│   └── kaggle_runner.ipynb           # Notebook mẫu chạy trên Kaggle GPU (1xT4 hoặc 2xT4)
-├── .env.example                      # Mẫu khai báo API key
-└── requirements.txt                  # Thư viện Python cần thiết
+│   ├── config.py             # nạp + gộp YAML, .env, Kaggle Secrets
+│   ├── mllm/                 # giao diện MLLM thống nhất + adapter (api_client.py, local_vlm.py)
+│   ├── prompts/              # prompt EN (bám Appendix N) / VI, mô tả tool, loại biểu đồ, ví dụ ICL, parser giao thức
+│   ├── tools/                # 16 tool ChartAgent + crop/zoom, registry SAM/OCR, ghi vết lời gọi tool
+│   ├── agent/                # orchestrator (metadata, phân loại câu hỏi, routing), vòng ReAct, executor, ChartAgent, ReActAgent, trace
+│   ├── baselines/            # baseline MLLM trực tiếp (zero-shot, CoT, model chuyên biểu đồ)
+│   ├── data/                 # loader ChartX-format, dò dataset Kaggle, chọn tập con/manifest, chuyển đổi ViChart/ChartBench
+│   ├── evaluation/           # chuẩn hóa đáp án, Relaxed Accuracy, so sánh hệ thống (CI, McNemar), thống kê quỹ đạo, LLM judge
+│   ├── experiments/          # registry thí nghiệm, runner (chạy + lưu toàn bộ trace), môi trường Kaggle
+│   └── visualization/        # trace → HTML (từng mẫu + report.html cả lần chạy)
+├── scripts/                  # CLI: prepare_chartx_splits, run_experiment, run_baseline, run_chartagent,
+│                             #      evaluate_results, compare_results, convert_to_chartx_format, build_notebooks, ...
+├── notebooks/                # 00–08: một notebook cho mỗi thí nghiệm (sinh bởi scripts/build_notebooks.py)
+├── tests/                    # test offline, không nạp model (python tests/run_tests.py)
+├── doc/                      # tóm tắt paper, kế hoạch triển khai
+└── requirements.txt
 ```
 
 ## 2. Các MLLM mạnh tiếng Việt được cấu hình sẵn (`configs/models.yaml`)
@@ -40,29 +36,54 @@ visual-chart-qa/
   - `gpt_4o_mini`, `gpt_4o` (OpenAI API)
   - `openrouter_qwen25_vl_72b` (Qwen2.5-VL-72B qua OpenRouter)
 - **Nhánh Open-source local (Kaggle `2×T4`: đặt MLLM ở `cuda:0`, SAM/OCR ở `cuda:1`):**
-  - `qwen25_vl_7b_local` (`Qwen/Qwen2.5-VL-7B-Instruct`, 4-bit)
+  - `qwen25_vl_7b_local` (`Qwen/Qwen2.5-VL-7B-Instruct`, 4-bit) — model mặc định của E1, E2, E4–E7
+  - `qwen25_vl_3b_local` (fp16, nhanh hơn để thử) và `qwen25_vl_7b_fp16_2gpu` (fp16 chia 2 GPU, không còn GPU cho SAM)
+  - `chartinstruct_llama2_7b_local` (`ahmed-masry/ChartInstruct-LLama2`, 4-bit) — E3; `chartgemma_local` (`ahmed-masry/chartgemma`) — E3b
   - `internvl3_8b_local` (`OpenGVLab/InternVL3-8B`, 4-bit)
   - `vintern_3b_local` (`5CD-AI/Vintern-3B-beta`, chuyên biệt tiếng Việt)
 
 ## 3. Bắt đầu nhanh
 
-```powershell
-# 1. Cài đặt thư viện và cấu hình API key
+### 3.1. Trên Kaggle (khuyến nghị — 2×T4)
+
+1. Tạo notebook Kaggle, bật **GPU T4 ×2** và **Internet**; upload/import notebook trong `notebooks/`.
+2. **Add Input** dataset có cấu trúc ChartX (file annotation JSON + `ChartX_png/<chart_type>/png/*.png`).
+   Có thể là ChartX gốc, hoặc ViChart/ChartBench đã chuyển bằng `scripts/convert_to_chartx_format.py`.
+   (Tùy chọn) thêm dataset chứa `sam_vit_h_4b8939.pth` để khỏi tải 2.4GB mỗi phiên.
+3. Sửa ô **CẤU HÌNH** đầu notebook (`DATASET_HINT`, `PER_TYPE`, `LIMIT`, `MODEL`...) rồi *Run All*.
+   Notebook tự clone repo, cài thư viện, kiểm tra GPU, dò dataset, tạo manifest, in prompt, chạy demo 1 mẫu
+   (in từng bước), chạy toàn bộ (có resume), hiển thị kết quả + trace, nén kết quả.
+
+| Notebook | Thí nghiệm |
+|---|---|
+| `00_setup_and_tools_check.ipynb` | Kiểm tra GPU, OCR, SAM, dataset; chạy thử từng tool trên biểu đồ thật |
+| `01_baseline_zeroshot.ipynb` | E1 — MLLM zero-shot (N.2.1) |
+| `02_baseline_cot.ipynb` | E2 — MLLM Chain-of-Thought (N.2.2) |
+| `03_baseline_chart_specific.ipynb` | E3 — ChartInstruct-LLaMA2-7B (E3b ChartGemma tùy chọn) |
+| `04_ablation_react_no_tools.ipynb` | E4 — ReAct không tool thị giác |
+| `05_ablation_react_basic_tools.ipynb` | E5 — ReAct + crop/zoom |
+| `06_chartagent.ipynb` | E6 — ChartAgent đầy đủ |
+| `07_ablation_chartagent_components.ipynb` | E7a–f — tắt từng thành phần của ChartAgent |
+| `08_evaluation_and_analysis.ipynb` | So sánh tất cả (CI 95%, McNemar), theo loại biểu đồ, phân tích lỗi |
+
+Mọi notebook dùng cùng `SUBSET_NAME`/`PER_TYPE`/`SEED` sẽ chạy trên **đúng cùng các mẫu** (chọn tập con có seed).
+`notebooks/kaggle_runner.ipynb` và `chartx_zeroshot_baseline.ipynb` là bản cũ, được thay bởi các notebook trên.
+
+### 3.2. Dòng lệnh (máy có GPU hoặc dùng preset API)
+
+```bash
 pip install -r requirements.txt
-copy .env.example .env
-
-# 2. Quét bộ dữ liệu tiếng Việt trong archive/ và tạo manifest cố định seed=42
-python scripts/prepare_vn_splits.py
-
-# 3. Chạy thử Baseline CoT (ví dụ 10 mẫu trên tập val)
-python scripts/run_baseline.py --manifest data/splits/val_dev_100.json --model gemini_2_5_flash --style cot --limit 10
-
-# 4. Chạy thử ChartAgent (cần trọng số SAM tại weights/sam_vit_h_4b8939.pth cho nhánh Unannotated)
-python scripts/run_chartagent.py --manifest data/splits/val_dev_100.json --model gemini_2_5_flash --limit 10
-
-# 5. Chấm điểm kết quả (Relaxed Accuracy 5% + khảo sát đa ngưỡng + danh sách lỗi)
-python scripts/evaluate_results.py --predictions outputs/baseline_gemini_2_5_flash_cot.jsonl
+python scripts/download_benchmarks.py --only chartx
+python scripts/prepare_chartx_splits.py --per-type 10 --name per10                # manifest dùng chung
+python scripts/run_experiment.py --list                                            # các thí nghiệm
+python scripts/run_experiment.py --experiment E6_chartagent --manifest data/splits/chartx_per10_180.json --limit 5
+python scripts/run_baseline.py --manifest data/splits/chartx_per10_180.json --style cot
+python scripts/evaluate_results.py --run-dir outputs/E6_chartagent__qwen25_vl_7b_local
+python scripts/compare_results.py --results-root outputs
+python tests/run_tests.py                                                          # test offline, không cần GPU
 ```
+
+Model local (`*_local`) báo lỗi ngay nếu không có CUDA — không bao giờ chạy MLLM trên CPU.
 
 ## 4. Ghi chú vai trò tập `train / val / test`
 
@@ -149,7 +170,7 @@ Phần cứng: Kaggle 2×T4 — GPU 0 chạy MLLM, GPU 1 chạy SAM + OCR.
 | Khung agent | AutoGen 0.2.26 | Vòng lặp ReAct tự viết |
 | Số vòng tối đa | 15 | 8–10 |
 | Ảnh trung gian trong context | Không hạn chế rõ | Giữ 2–3 ảnh gần nhất, giới hạn `max_pixels` |
-| Chuẩn hóa đáp án | GPT-4o | Regex / rule-based (bỏ đơn vị, đổi M/B, sai số 5%) |
+| Chuẩn hóa đáp án | GPT-4o | Rule-based song ngữ (bỏ đơn vị, K/M/B, %, số bằng chữ, sai số 5%); tùy chọn chấm lại bằng MLLM local theo N.3.1/N.3.2 |
 | Dữ liệu | ChartBench (3.800) + ChartX (1.152) | Tập con và Dataset Vietnamese Chart|
 | Tập tool | 16 tool | Giữ đủ 16 tool, cài lại theo Appendix F |
 
@@ -157,14 +178,30 @@ Paper chưa công bố mã nguồn nên đồ án tự cài đặt lại dựa t
 
 ### 5.7. Baseline và Ablation
 
-| # | Hệ thống | Nhóm | Ghi chú |
-|---|---|---|---|
-| 1 | Zero-shot | Baseline | Ảnh + câu hỏi, trả lời ngay |
-| 2 | CoT | Baseline | "Think step by step", một lượt gọi |
-| 3 | ChartInstruct-LLaMA2-7B| Baseline (MLLM chuyên chart) | Hướng fine-tune, không CoT |
-| 4 | ReAct không tool | Ablation | Chỉ khung Thought/Action/Observation |
-| 5 | ReAct + tool ảnh thông thường | Ablation | `crop`, `zoom` |
-| 6 | **ChartAgent** | Phương pháp đề xuất | SAM ViT-B + OCR + nội suy/tính toán |
+| # | Hệ thống | Nhóm | Ghi chú | Notebook |
+|---|---|---|---|---|
+| E1 | Zero-shot | Baseline | Ảnh + câu hỏi, trả lời ngay (N.2.1) | 01 |
+| E2 | CoT | Baseline | "Think step by step", một lượt gọi (N.2.2) — base MLLM của ChartAgent | 02 |
+| E3 | ChartInstruct-LLaMA2-7B (E3b: ChartGemma) | Baseline (MLLM chuyên chart) | Prompt gốc của model, không CoT | 03 |
+| E4 | ReAct không tool | Ablation | Thought/Action/Observation, chỉ Python thuần (N.2.3) | 04 |
+| E5 | ReAct + tool ảnh thông thường | Ablation | `crop`, `zoom`, ảnh `display()` gửi lại model | 05 |
+| E6 | **ChartAgent** | Phương pháp đề xuất | Routing + 16 tool (SAM ViT-H + OCR) + ICL + self-verification + fallback | 06 |
+| E7a–f | ChartAgent bỏ từng thành phần | Ablation | không routing / không ICL / không ảnh trung gian / không fallback / màu thay SAM / chỉ tool liên quan | 07 |
 
 Quy ước công bằng: cả 6 hệ thống dùng chung tập mẫu, chuẩn hóa đáp án và dung sai 5%; temperature 0, cùng độ phân giải ảnh tối đa. Độ đo: accuracy với sai số tương đối 5% cho đáp án số, so khớp chuỗi cho đáp án còn lại.
 
+## 6. Kết quả được lưu cho mỗi lần chạy
+
+`<OUT_ROOT>/<experiment>__<model>/`:
+
+| File | Nội dung |
+|---|---|
+| `run_config.json` | Định nghĩa thí nghiệm, cấu hình hiệu lực, mô tả model, **nguyên văn các prompt**, môi trường (GPU, phiên bản thư viện, commit) |
+| `predictions.jsonl` | Mỗi mẫu: câu hỏi, đáp án đúng, dự đoán, đúng/sai, route, cách kết thúc, số bước, số lượt gọi MLLM/tool, độ trễ, metadata |
+| `traces/<id>.json` | Trace đầy đủ: metadata trích xuất, phân loại câu hỏi, quyết định định tuyến + lý do, ví dụ ICL, toàn bộ hội thoại, mọi lượt gọi MLLM (phản hồi thô, độ trễ, token), mọi bước ReAct (Thought, code, lời gọi tool với tham số/kết quả/lỗi/thời gian, stdout, lỗi, ảnh trung gian, Observation) |
+| `artifacts/<id>/*.png` | Ảnh đầu vào và ảnh trung gian (legend đánh số, mask SAM, cột được chọn, crop/zoom, ...) |
+| `eval.json`, `summary.md` | Accuracy, phân rã theo loại biểu đồ / route / kiểu đáp án, quét ngưỡng sai số, thống kê quỹ đạo và tool |
+| `report.html` | Báo cáo xem offline: bảng dự đoán + trace chi tiết từng mẫu (ảnh nhúng sẵn) |
+| `steps.csv`, `metadata_routing.csv` | (notebook 06/07) bảng phẳng mọi bước ReAct và metadata/định tuyến để phân tích lỗi |
+
+Trong notebook: `from src.visualization import show_trace; show_trace(out_dir, sample_id)`.

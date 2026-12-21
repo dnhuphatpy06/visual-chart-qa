@@ -56,7 +56,64 @@ models:
     load_in_4bit: true
     temperature: 0.0
     max_tokens: 1024
+    max_pixels: 1003520   # 1280*28*28: gioi han ~1280 token anh/mau; anh ChartX lon nhat 13.5MP se tran VRAM T4 neu khong gioi han
     notes: "Lua chon open-source hang dau cho tieng Viet + bieu do; chay tot tren Kaggle T4 (4-bit)"
+
+  qwen25_vl_3b_local:
+    backend: local_hf
+    family: qwen2_5_vl
+    model_name: Qwen/Qwen2.5-VL-3B-Instruct
+    device: cuda:0
+    load_in_4bit: false
+    dtype: float16
+    temperature: 0.0
+    max_tokens: 1024
+    max_pixels: 1003520
+    notes: "Bản nhẹ để debug nhanh pipeline trên Kaggle (fp16 ~7.5GB VRAM)"
+
+  qwen25_vl_7b_fp16_2gpu:
+    backend: local_hf
+    family: qwen2_5_vl
+    model_name: Qwen/Qwen2.5-VL-7B-Instruct
+    # Chia model fp16 (~16GB) qua 2 GPU T4. Khi dùng preset này SAM/OCR nên chạy cuda:1 với
+    # segmentation_backend: color hoặc SAM vit_b để không tràn VRAM.
+    device: auto
+    max_memory: {0: "13GiB", 1: "10GiB"}
+    load_in_4bit: false
+    dtype: float16
+    temperature: 0.0
+    max_tokens: 1024
+    max_pixels: 1003520
+    notes: "Không lượng tử hóa (sát chất lượng gốc hơn) nhưng chiếm cả 2 GPU"
+
+  # ============================================
+  # NHÓM 3: MODEL CHUYÊN BIỆT CHO BIỂU ĐỒ (baseline E3)
+  # ============================================
+  chartinstruct_llama2_7b_local:
+    backend: local_hf
+    family: llava_chartinstruct
+    model_name: ahmed-masry/ChartInstruct-LLama2
+    device: cuda:0
+    load_in_4bit: true
+    temperature: 0.0
+    max_tokens: 256
+    num_beams: 1
+    # Định dạng prompt theo model card của ChartInstruct
+    prompt_template: "<image>\n Question: {question} Answer: "
+    notes: "Baseline chart-specific trong paper (ChartInstruct-LLaMA2-7B); không hỗ trợ đa lượt / tool"
+
+  chartgemma_local:
+    backend: local_hf
+    family: paligemma
+    model_name: ahmed-masry/chartgemma
+    device: cuda:0
+    load_in_4bit: false
+    dtype: float16
+    temperature: 0.0
+    max_tokens: 256
+    num_beams: 1
+    prompt_template: "{question}"
+    notes: "Baseline chart-specific nhẹ (3B, PaliGemma); có trong bảng baseline của paper"
 
   internvl3_8b_local:
     backend: local_hf

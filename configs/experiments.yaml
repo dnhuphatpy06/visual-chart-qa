@@ -1,0 +1,112 @@
+# Định nghĩa các thí nghiệm (README mục 5.7). Mọi thí nghiệm chạy trên CÙNG tập con mẫu,
+# cùng ngưỡng sai số 5%, temperature 0. Mỗi notebook trong notebooks/ chạy một (nhóm) thí nghiệm.
+#
+# Trường:
+#   system:   baseline | react | chartagent
+#   style:    (baseline) zeroshot | cot | chart_specific
+#   toolset:  (react) none | basic
+#   model:    khóa preset trong configs/models.yaml (null = agent.reasoning_model của default.yaml)
+#   overrides: ghi đè lồng nhau lên default.yaml (agent.*, tools.*)
+#   notebook: notebook chạy thí nghiệm
+
+experiments:
+  E1_zeroshot:
+    title: "Zero-shot MLLM (N.2.1)"
+    system: baseline
+    style: zeroshot
+    model: null
+    notebook: notebooks/01_baseline_zeroshot.ipynb
+
+  E2_cot:
+    title: "Chain-of-Thought MLLM (N.2.2)"
+    system: baseline
+    style: cot
+    model: null
+    notebook: notebooks/02_baseline_cot.ipynb
+
+  E3_chartinstruct:
+    title: "Chart-specific model: ChartInstruct-LLaMA2-7B"
+    system: baseline
+    style: chart_specific
+    model: chartinstruct_llama2_7b_local
+    notebook: notebooks/03_baseline_chart_specific.ipynb
+
+  E3b_chartgemma:
+    title: "Chart-specific model: ChartGemma (tùy chọn)"
+    system: baseline
+    style: chart_specific
+    model: chartgemma_local
+    notebook: notebooks/03_baseline_chart_specific.ipynb
+
+  E4_react_no_tools:
+    title: "Ablation: ReAct không có tool thị giác (N.2.3)"
+    system: react
+    toolset: none
+    model: null
+    overrides:
+      agent: {max_steps: 6}
+    notebook: notebooks/04_ablation_react_no_tools.ipynb
+
+  E5_react_basic_tools:
+    title: "Ablation: ReAct + tool ảnh cơ bản (crop/zoom)"
+    system: react
+    toolset: basic
+    model: null
+    overrides:
+      agent: {max_steps: 6}
+    notebook: notebooks/05_ablation_react_basic_tools.ipynb
+
+  E6_chartagent:
+    title: "ChartAgent đầy đủ (16 tool, routing, ICL, self-verification, fallback)"
+    system: chartagent
+    model: null
+    notebook: notebooks/06_chartagent.ipynb
+
+  # ---- E7: ablation các thành phần của ChartAgent (bổ sung của đồ án) ----
+  E7a_no_routing:
+    title: "ChartAgent - không Smart Routing (mọi câu hỏi vào vòng agent)"
+    system: chartagent
+    model: null
+    overrides:
+      agent: {enable_smart_routing: false}
+    notebook: notebooks/07_ablation_chartagent_components.ipynb
+
+  E7b_no_icl:
+    title: "ChartAgent - không ICL theo loại biểu đồ"
+    system: chartagent
+    model: null
+    overrides:
+      agent: {use_few_shot_icl: false}
+    notebook: notebooks/07_ablation_chartagent_components.ipynb
+
+  E7c_no_visual_verification:
+    title: "ChartAgent - không gửi ảnh trung gian (tắt visual self-verification)"
+    system: chartagent
+    model: null
+    overrides:
+      agent: {enable_visual_self_verification: false}
+    notebook: notebooks/07_ablation_chartagent_components.ipynb
+
+  E7d_no_fallback:
+    title: "ChartAgent - không fallback về MLLM gốc"
+    system: chartagent
+    model: null
+    overrides:
+      agent: {enable_fallback: false}
+    notebook: notebooks/07_ablation_chartagent_components.ipynb
+
+  E7e_color_segmentation:
+    title: "ChartAgent - phân đoạn theo màu thay cho SAM"
+    system: chartagent
+    model: null
+    overrides:
+      tools: {segmentation_backend: color}
+    notebook: notebooks/07_ablation_chartagent_components.ipynb
+
+  E7f_relevant_tools:
+    title: "ChartAgent - chỉ đưa định nghĩa tool liên quan loại biểu đồ (prompt ngắn)"
+    system: chartagent
+    model: null
+    overrides:
+      agent: {tool_definitions: relevant}
+    notebook: notebooks/07_ablation_chartagent_components.ipynb

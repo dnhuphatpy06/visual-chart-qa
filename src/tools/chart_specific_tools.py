@@ -1,15 +1,280 @@
-"""9 Chart-specific Tools chuyên biệt theo từng họ biểu đồ theo Phụ lục F và N.1.2."""
+"""9 Chart-specific Tools theo từng họ biểu đồ (Appendix F, Bảng 5 và N.1.2 của ChartAgent).
+
+| Họ biểu đồ              | Công cụ                                                         |
+|-------------------------|-----------------------------------------------------------------|
+| Pie, Ring, Treemap      | compute_segment_area                                            |
+| Bar, Histogram, Combo   | get_bar, compute_bar_height                                     |
+| Box, Candlestick        | get_boxplot, compute_boxplot_entity                             |
+| Line, Area, Scatter     | get_edgepoints                                                  |
+| Radial bar, Rose, Radar | get_radial, analyze_radial_geometry, estimate_radial_value      |
+
+Mỗi công cụ "nhận thức" (get_bar, compute_bar_height, get_boxplot, compute_boxplot_entity,
+get_edgepoints, get_radial) tự phát một ảnh trực quan qua `emit_visual` (khoanh đối tượng tìm được,
+vẽ mốc trục, ghi giá trị) để agent TỰ KIỂM CHỨNG như Hình 9 của paper, dù giá trị trả về chỉ là số.
+
+Khác paper / mở rộng (paper không công bố mã):
+- `get_bar` khi có `rgb_of_interest` tìm cột theo thành phần liên thông màu (ổn định hơn SAM cho cột
+  màu phẳng); khi không có màu mới dùng SAM (hoặc phân đoạn màu nếu thiếu trọng số SAM).
+- `compute_bar_height` giữ dấu cho cột âm và xử lý trục không bắt đầu từ 0.
+- Nhãn trục không đọc được bằng OCR nhưng là số (ví dụ năm 2015 không in trên trục) được định vị
+  bằng nội suy ngược từ `axis_localizer`.
+- `get_radial` trả về `RadialSegment` (in ra như hộp (x, y, w, h), có kèm contour) để dùng trực tiếp
+  cho `analyze_radial_geometry`; `analyze_radial_geometry` nhận thêm `ticker_label` (bán kính theo
+  hướng một trục của radar) và `center`/`r_outer` để agent tự hiệu chỉnh khi nhìn ảnh kiểm chứng.
+- `get_boxplot` không bắt buộc `masks`: tự tìm hộp theo màu hoặc theo đường viền chữ nhật.
+
+Usage:
+    from PIL import Image
+    from src.tools import get_bar, compute_bar_height
+    img = Image.open("bar_chart.png").convert("RGB")
+    bar = get_bar(img, rgb_of_interest=(31, 119, 180), ticker_label="2020")
+    print(compute_bar_height(img, bar, bar_orientation="vertical"))
+"""
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
 from typing import Any
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from src.tools.universal_tools import axis_localizer, interpolate_pixel_to_value
+from src.tools.image_utils import (
+    add_caption_banner,
+    color_distance,
+    color_mask,
+    connected_components,
+    dominant_color,
+    ensure_pil,
+    estimate_background_color,
+    foreground_mask,
+    is_grayish,
+    overlay_mask,
+    rectangularity,
+    to_rgb_array,
+)
+from src.tools.models_loader import get_vision_registry
+from src.tools.text_utils import parse_tick_value
+from src.tools.tracing import chart_tool, emit_visual
+from src.tools.universal_tools import (
+    axis_localizer,
+    filter_masks,
+    find_text_boxes,
+    interpolate_pixel_to_value,
+    value_to_pixel,
+)
+
+Box = tuple[int, int, int, int]  # (x, y, w, h)
 
 
+# =============================================================================
+# Hàm phụ trợ
+# =============================================================================
+def _locate_ticker(
+    image: Image.Image,
+    ticker_label: str,
+    axis: str,
+    axis_threshold: float = 0.15,
+) -> tuple[float, tuple[int, int, int, int] | None, str]:
+    """Định vị một nhãn trục (ví dụ "2020", "Q3", "Region C") trên ảnh.
+
+    Thứ tự thử: (1) OCR + so khớp mờ trong dải sát trục; (2) OCR toàn ảnh với ngưỡng chặt hơn;
+    (3) nếu nhãn là số: định vị trục bằng `axis_localizer` rồi nội suy ngược giá trị -> pixel.
+
+    Args:
+        image: Ảnh biểu đồ.
+        ticker_label: Nhãn cần tìm.
+        axis: "x" (nhãn dưới trục ngang) hoặc "y" (nhãn bên trái trục dọc).
+        axis_threshold: Tỉ lệ dải quét tối thiểu sát trục.
+
+    Returns:
+        Bộ (tọa độ tâm nhãn dọc theo trục, hộp chữ xyxy hoặc None, phương pháp đã dùng).
+
+    Raises:
+        ValueError: Nếu không định vị được nhãn.
+    """
+    w, h = image.size
+    t = max(axis_threshold, 0.3)
+    region = (0, int(h * (1 - t)), w, h) if axis == "x" else (0, 0, int(w * max(t, 0.35)), h)
+    matches = find_text_boxes(image, str(ticker_label), region=region, min_score=80)
+    if not matches:
+        matches = find_text_boxes(image, str(ticker_label), region=None, min_score=88)
+    if matches:
+        best = matches[0]
+        return (best.center[0] if axis == "x" else best.center[1]), best.bbox, "ocr"
+
+    value = parse_tick_value(str(ticker_label))
+    if value is not None:
+        try:
+            vals, pix = axis_localizer(image, axis=axis, axis_threshold=max(axis_threshold, 0.2))
+            return value_to_pixel(value, vals, pix), None, "axis_interpolation"
+        except ValueError:
+            pass
+    seen = [d.text for d in get_vision_registry().run_ocr(image.crop(region), level="line")][:25]
+    raise ValueError(
+        f"Không tìm thấy nhãn trục '{ticker_label}' trên trục {axis}. OCR trong dải trục đọc được: {seen}. "
+        "Hãy thử đúng chữ như trên ảnh, hoặc định vị bằng cách khác."
+    )
+
+
+@dataclass
+class _Candidate:
+    """Ứng viên phần tử hình chữ nhật (cột, hộp boxplot) tìm được trên ảnh (nội bộ)."""
+
+    bbox: Box
+    area: int
+    rgb: tuple[int, int, int]
+
+    @property
+    def cx(self) -> float:
+        """Tâm theo trục x.
+
+        Returns:
+            Hoành độ tâm.
+        """
+        return self.bbox[0] + self.bbox[2] / 2.0
+
+    @property
+    def cy(self) -> float:
+        """Tâm theo trục y.
+
+        Returns:
+            Tung độ tâm.
+        """
+        return self.bbox[1] + self.bbox[3] / 2.0
+
+
+def _rect_candidates_from_mask(mask: np.ndarray, arr: np.ndarray, min_area: int, min_rect: float = 0.6) -> list[_Candidate]:
+    """Lấy các thành phần liên thông gần chữ nhật từ một mặt nạ.
+
+    Args:
+        mask: Mặt nạ bool.
+        arr: Ảnh RGB dạng mảng (để lấy màu).
+        min_area: Diện tích tối thiểu.
+        min_rect: Tỉ lệ chữ nhật tối thiểu.
+
+    Returns:
+        Danh sách ứng viên.
+    """
+    h, w = mask.shape
+    bg = estimate_background_color(arr)
+    out: list[_Candidate] = []
+    for comp in connected_components(mask, min_area=min_area):
+        x, y, cw, ch = comp.bbox
+        if cw < 2 or ch < 2 or comp.area > 0.5 * h * w:
+            continue
+        if rectangularity(comp.area, comp.bbox) < min_rect:
+            continue
+        rgb = dominant_color(arr[comp.mask], exclude=[bg]) or (0, 0, 0)
+        out.append(_Candidate(bbox=comp.bbox, area=comp.area, rgb=rgb))
+    return out
+
+
+def _bar_candidates(
+    image: Image.Image,
+    rgb_of_interest: tuple[int, int, int] | None,
+    segmentation_model: str,
+    color_tolerance: float = 32.0,
+) -> tuple[list[_Candidate], str]:
+    """Tìm các ứng viên cột trên ảnh.
+
+    Args:
+        image: Ảnh biểu đồ.
+        rgb_of_interest: Màu cột cần tìm (None = mọi cột).
+        segmentation_model: "SAM" hoặc "color".
+        color_tolerance: Ngưỡng khoảng cách màu.
+
+    Returns:
+        Cặp (danh sách ứng viên, mô tả phương pháp).
+    """
+    arr = to_rgb_array(image)
+    h, w = arr.shape[:2]
+    min_area = max(12, int(0.00003 * h * w))
+    if rgb_of_interest is not None:
+        mask = color_mask(arr, rgb_of_interest, color_tolerance)
+        mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)).astype(bool)
+        return _rect_candidates_from_mask(mask, arr, min_area), f"color components of RGB {tuple(rgb_of_interest)}"
+
+    reg = get_vision_registry()
+    if segmentation_model.upper() == "SAM" and reg.sam_available():
+        raw = reg.generate_sam_masks(image, min_area=min_area)
+        masks = filter_masks(raw, arr, min_area, 0.9, 0.98, 0.9, False)
+        bg = estimate_background_color(arr)
+        cands = []
+        for m in masks:
+            bbox = tuple(int(v) for v in m["bbox"])
+            if rectangularity(m["area"], bbox) < 0.7:
+                continue
+            cands.append(_Candidate(bbox=bbox, area=m["area"], rgb=dominant_color(arr[m["segmentation"]], exclude=[bg]) or (0, 0, 0)))
+        return cands, "SAM masks"
+
+    fg = foreground_mask(arr, tolerance=40)
+    cands = []
+    quant = (arr // 16).astype(np.int32)
+    keys = quant[..., 0] * 256 + quant[..., 1] * 16 + quant[..., 2]
+    vals, counts = np.unique(keys[fg], return_counts=True)
+    for k in vals[np.argsort(-counts)][:24]:
+        cands.extend(_rect_candidates_from_mask((keys == k) & fg, arr, min_area, 0.75))
+    cands = [c for c in cands if not (is_grayish(c.rgb) and max(c.rgb) < 90)]  # bỏ chữ/trục đen
+    return cands, "color segmentation (no SAM)"
+
+
+def _drop_legend_like(cands: list[_Candidate], vertical: bool) -> list[_Candidate]:
+    """Bỏ ứng viên giống marker chú giải: bề rộng khác hẳn bề rộng cột phổ biến và diện tích nhỏ.
+
+    Args:
+        cands: Danh sách ứng viên cột.
+        vertical: True với cột đứng (so sánh bề rộng), False với cột ngang (so sánh bề cao).
+
+    Returns:
+        Danh sách ứng viên đã lọc (giữ nguyên nếu lọc làm rỗng).
+    """
+    if len(cands) < 3:
+        return cands
+    thick = [c.bbox[2] if vertical else c.bbox[3] for c in cands]
+    big = [t for t, c in zip(thick, cands) if c.area >= np.median([x.area for x in cands])]
+    mode = float(np.median(big)) if big else float(np.median(thick))
+    max_area = max(c.area for c in cands)
+    kept = [
+        c for c, t in zip(cands, thick)
+        if not (abs(t - mode) > 0.4 * mode and c.area < 0.2 * max_area)
+    ]
+    return kept or cands
+
+
+def _draw_boxes(image: Image.Image, boxes: list[Box], chosen: Box | None, label_box: Any = None, line: Any = None) -> Image.Image:
+    """Vẽ ứng viên (xanh), phần tử được chọn (đỏ đậm), nhãn trục (xanh lá) để kiểm chứng.
+
+    Args:
+        image: Ảnh nền.
+        boxes: Hộp (x, y, w, h) các ứng viên.
+        chosen: Hộp được chọn.
+        label_box: Hộp chữ nhãn trục (xyxy) nếu có.
+        line: Đường tham chiếu ((x1, y1), (x2, y2)) nếu có.
+
+    Returns:
+        Ảnh mới đã vẽ.
+    """
+    vis = image.copy().convert("RGB")
+    draw = ImageDraw.Draw(vis)
+    for (x, y, w, h) in boxes:
+        draw.rectangle([x, y, x + w, y + h], outline=(0, 120, 255), width=1)
+    if label_box is not None:
+        draw.rectangle(list(label_box), outline=(0, 170, 0), width=3)
+    if line is not None:
+        draw.line(list(line), fill=(0, 170, 0), width=1)
+    if chosen is not None:
+        x, y, w, h = chosen
+        draw.rectangle([x - 2, y - 2, x + w + 2, y + h + 2], outline=(255, 0, 0), width=4)
+    return vis
+
+
+# =============================================================================
+# 1. compute_segment_area (Pie, Ring, Treemap)
+# =============================================================================
+@chart_tool("chart_specific")
 def compute_segment_area(
     image: Image.Image,
     filter_rgb: tuple[int, int, int] | None = None,
@@ -18,56 +283,122 @@ def compute_segment_area(
     filter_segment: list[int] | None = None,
     color_tolerance: int = 25,
 ) -> tuple[Image.Image, int]:
-    """Tính diện tích vùng biểu đồ (Pie, Treemap) theo pixel màu RGB hoặc theo chỉ số mask SAM."""
-    arr = np.array(image.convert("RGB"))
-    vis = arr.copy()
+    """Tính diện tích một phần biểu đồ: đếm pixel theo màu, đếm pixel trong mask SAM, hoặc đếm chấm.
 
-    if measure == "pixels":
-        if masks is not None and filter_segment:
-            combined = np.zeros(arr.shape[:2], dtype=bool)
-            for idx in filter_segment:
-                if 1 <= idx <= len(masks):
-                    combined |= masks[idx - 1]["segmentation"]
-            area = int(np.sum(combined))
-            vis[combined] = (255, 80, 80)
-            return Image.fromarray(vis), area
+    Args:
+        image: Ảnh biểu đồ (nên đã clean_chart_image để bỏ chú giải/tiêu đề).
+        filter_rgb: Màu cần đo; None = toàn bộ phần không phải nền.
+        measure: "pixels" (đếm pixel) hoặc "discrete-dots" (đếm số phần tử rời rạc, ví dụ waffle/dot).
+        masks: Danh sách mask từ segment_and_mark (tùy chọn).
+        filter_segment: Số nhãn mask cần cộng diện tích (đánh số từ 1 như ảnh labeled).
+        color_tolerance: Ngưỡng khoảng cách màu khi lọc theo `filter_rgb`.
 
-        if filter_rgb is not None:
-            target = np.array(filter_rgb, dtype=int)
-            diff = np.linalg.norm(arr.astype(int) - target, axis=-1)
-            mask = diff <= color_tolerance
-            area = int(np.sum(mask))
-            vis[mask] = (255, 80, 80)
-            return Image.fromarray(vis), area
+    Returns:
+        Cặp (ảnh trực quan vùng được đếm, diện tích: số pixel hoặc số chấm).
 
-        # Đếm toàn bộ pixel không phải nền trắng
-        non_white = ~np.all(arr > 240, axis=-1)
-        return Image.fromarray(vis), int(np.sum(non_white))
+    Raises:
+        ValueError: Nếu `measure` không hỗ trợ.
+    """
+    image = ensure_pil(image)
+    arr = to_rgb_array(image)
+    bg = estimate_background_color(arr)
+    if measure not in ("pixels", "discrete-dots"):
+        raise ValueError(f"Chế độ đo không hỗ trợ: '{measure}' (chọn 'pixels' hoặc 'discrete-dots').")
+
+    if masks is not None and filter_segment:
+        sel = np.zeros(arr.shape[:2], dtype=bool)
+        by_label = {int(m.get("label", i + 1)): m for i, m in enumerate(masks)}
+        for idx in filter_segment:
+            if int(idx) in by_label:
+                sel |= by_label[int(idx)]["segmentation"]
+        what = f"segments {list(filter_segment)}"
+    elif filter_rgb is not None:
+        sel = color_mask(arr, filter_rgb, color_tolerance)
+        what = f"RGB {tuple(filter_rgb)}"
+    else:
+        sel = foreground_mask(arr, bg, tolerance=30)
+        what = "all non-background"
 
     if measure == "discrete-dots":
-        # TODO: Bổ sung đếm thành phần liên thông (connected components) cho biểu đồ dạng chấm rời rạc
-        raise NotImplementedError("TODO: Cài đặt chế độ measure='discrete-dots' bằng cv2.connectedComponents.")
+        comps = connected_components(sel, min_area=3)
+        value = len(comps)
+        vis = overlay_mask(image, sel, (255, 60, 60), 0.6, dim_rest=0.5)
+        draw = ImageDraw.Draw(vis)
+        for c in comps:
+            x, y, w, h = c.bbox
+            draw.rectangle([x, y, x + w, y + h], outline=(255, 0, 0), width=1)
+        label = f"{value} dots"
+    else:
+        value = int(sel.sum())
+        vis = overlay_mask(image, sel, (255, 60, 60), 0.55, dim_rest=0.5)
+        label = f"{value} pixels"
+    return add_caption_banner(vis, f"compute_segment_area [{what}]: {label}", 14), value
 
-    raise ValueError(f"Chế độ đo không hỗ trợ: '{measure}'.")
 
-
+# =============================================================================
+# 2-3. get_bar, compute_bar_height (Bar, Histogram, Combination)
+# =============================================================================
+@chart_tool("chart_specific")
 def get_bar(
     image: Image.Image,
     rgb_of_interest: tuple[int, int, int] | None = None,
     ticker_label: str | None = None,
     segmentation_model: str = "SAM",
     bar_orientation: str = "vertical",
-) -> tuple[int, int, int, int] | None:
-    """Tìm bounding box (x, y, w, h) của thanh cột khớp màu RGB và nhãn trục."""
-    # TODO: Cài đặt đầy đủ pipeline SAM + lọc màu RGB + tìm tọa độ ticker_label bằng OCR và chọn cột gần nhất
-    raise NotImplementedError(
-        "TODO: Hoàn thiện get_bar() kết hợp segment_and_mark(), lọc màu RGB và đối chiếu nhãn trục OCR."
+) -> Box | None:
+    """Tìm hộp bao (x, y, w, h) của cột khớp màu và/hoặc nhãn trục.
+
+    Phân đoạn các vùng cột, lọc theo màu nếu có, định vị nhãn trục bằng OCR nếu có, rồi chọn cột
+    gần nhãn nhất (cột đứng: gần theo x; cột ngang: gần theo y).
+
+    Args:
+        image: Ảnh biểu đồ (nên đã clean_chart_image).
+        rgb_of_interest: Màu cột cần tìm (từ get_marker_rgb).
+        ticker_label: Nhãn trục của cột (ví dụ "2020", "March", "Region C").
+        segmentation_model: "SAM" (mặc định) hoặc "color".
+        bar_orientation: "vertical", "horizontal" hoặc "vertical-right" (cột đọc theo trục y phải).
+
+    Returns:
+        Hộp (x, y, w, h) của cột tìm được, hoặc None nếu không có ứng viên nào.
+    """
+    image = ensure_pil(image)
+    vertical = bar_orientation in ("vertical", "vertical-right")
+    cands, method = _bar_candidates(image, rgb_of_interest, segmentation_model)
+    cands = _drop_legend_like(cands, vertical)
+    if not cands:
+        emit_visual(add_caption_banner(image, f"get_bar: NO bar candidates found ({method})."), "get_bar")
+        return None
+
+    label_box = None
+    line = None
+    note = ""
+    if ticker_label is not None:
+        center, label_box, how = _locate_ticker(image, str(ticker_label), "x" if vertical else "y")
+        key = (lambda c: abs(c.cx - center)) if vertical else (lambda c: abs(c.cy - center))
+        chosen = min(cands, key=lambda c: (round(key(c), 0), -c.area))
+        thick = np.median([c.bbox[2] if vertical else c.bbox[3] for c in cands])
+        if key(chosen) > max(1.0 * thick, 0.05 * (image.width if vertical else image.height)):
+            note = f"\nWARNING: closest bar is {key(chosen):.0f}px away from label '{ticker_label}'."
+        w, h = image.size
+        line = ((center, 0), (center, h)) if vertical else ((0, center), (w, center))
+        note = f" | label '{ticker_label}' via {how} at {center:.0f}px" + note
+    else:
+        chosen = max(cands, key=lambda c: c.area)
+        if len(cands) > 1:
+            note = f"\nNOTE: {len(cands)} candidates, returned the largest; pass ticker_label to disambiguate."
+
+    vis = _draw_boxes(image, [c.bbox for c in cands], chosen.bbox, label_box, line)
+    emit_visual(
+        add_caption_banner(vis, f"get_bar ({method}): selected (x,y,w,h)={chosen.bbox}{note}", 13),
+        "get_bar",
     )
+    return tuple(int(v) for v in chosen.bbox)
 
 
+@chart_tool("chart_specific")
 def compute_bar_height(
     image: Image.Image,
-    bar_of_interest: tuple[int, int, int, int],
+    bar_of_interest: Box,
     bar_orientation: str = "vertical",
     axis_threshold: float = 0.15,
     x_axis_tickers: list[str] | None = None,
@@ -75,54 +406,452 @@ def compute_bar_height(
     x_axis_title: str | None = None,
     y_axis_title: str | None = None,
 ) -> float:
-    """Quy đổi kích thước pixel của thanh cột sang giá trị thực theo trục số."""
-    x, y, w, h = bar_of_interest
+    """Quy đổi hộp pixel của một cột sang giá trị (chiều cao cột đứng / chiều dài cột ngang).
+
+    Định vị trục bằng OCR (`axis_localizer`), nội suy hai đầu cột rồi suy ra giá trị:
+    - Cột xuất phát từ mốc 0 (hoặc từ mép trục khi trục không chứa 0): giá trị = đầu xa của cột.
+    - Cột âm (đầu trên chạm mốc 0): trả về giá trị âm.
+    - Đoạn cột chồng (không chạm mốc 0): giá trị = hiệu hai đầu.
+
+    Args:
+        image: Ảnh biểu đồ.
+        bar_of_interest: Hộp (x, y, w, h) từ get_bar.
+        bar_orientation: "vertical" (trục y trái), "vertical-right" (trục y phải), "horizontal" (trục x).
+        axis_threshold: Tỉ lệ ảnh quét tìm mốc trục.
+        x_axis_tickers: Mốc trục x đọc sẵn (dùng cho cột ngang).
+        y_axis_tickers: Mốc trục y đọc sẵn (dùng cho cột đứng).
+        x_axis_title: Tiêu đề trục x (chỉ để ghi chú).
+        y_axis_title: Tiêu đề trục y (chỉ để ghi chú).
+
+    Returns:
+        Giá trị của cột theo đơn vị trục.
+
+    Raises:
+        ValueError: Nếu `bar_of_interest` rỗng hoặc hướng cột không hợp lệ.
+    """
+    image = ensure_pil(image)
+    if bar_of_interest is None:
+        raise ValueError("bar_of_interest là None: get_bar không tìm thấy cột. Hãy kiểm tra màu/nhãn trục.")
+    x, y, w, h = (int(v) for v in bar_of_interest)
     if bar_orientation in ("vertical", "vertical-right"):
-        axis_name = "y" if bar_orientation == "vertical" else "right_y"
-        vals, pixels = axis_localizer(
-            image, axis=axis_name, axis_threshold=axis_threshold, axis_tickers=y_axis_tickers
-        )
-        top_val = interpolate_pixel_to_value(y, vals, pixels)
-        bottom_val = interpolate_pixel_to_value(y + h, vals, pixels)
-        return float(abs(top_val - bottom_val))
+        axis = "y" if bar_orientation == "vertical" else "right_y"
+        vals, pix = axis_localizer(image, axis=axis, axis_threshold=max(axis_threshold, 0.15), axis_tickers=y_axis_tickers)
+        far, near = interpolate_pixel_to_value(y, vals, pix), interpolate_pixel_to_value(y + h, vals, pix)
+        title = y_axis_title
+    elif bar_orientation == "horizontal":
+        vals, pix = axis_localizer(image, axis="x", axis_threshold=max(axis_threshold, 0.15), axis_tickers=x_axis_tickers)
+        far, near = interpolate_pixel_to_value(x + w, vals, pix), interpolate_pixel_to_value(x, vals, pix)
+        title = x_axis_title
+    else:
+        raise ValueError(f"Hướng cột không hợp lệ: '{bar_orientation}' (vertical | vertical-right | horizontal).")
 
+    rng = max(vals) - min(vals) or 1.0
+    tol = 0.02 * rng
+    axis_has_zero = min(vals) - tol <= 0 <= max(vals) + tol
+    if abs(far) <= tol and near < -tol:
+        value, rule = near, "negative bar (end at 0)"
+    elif abs(near) <= tol:
+        value, rule = far, "bar from 0"
+    elif not axis_has_zero and abs(near - min(vals)) <= 0.05 * rng:
+        value, rule = far, "bar from axis start (axis without 0)"
+    else:
+        value, rule = far - near, "segment (far - near)"
+
+    vis = image.copy()
+    draw = ImageDraw.Draw(vis)
+    draw.rectangle([x, y, x + w, y + h], outline=(255, 0, 0), width=3)
     if bar_orientation == "horizontal":
-        vals, pixels = axis_localizer(
-            image, axis="x", axis_threshold=axis_threshold, axis_tickers=x_axis_tickers
-        )
-        left_val = interpolate_pixel_to_value(x, vals, pixels)
-        right_val = interpolate_pixel_to_value(x + w, vals, pixels)
-        return float(abs(right_val - left_val))
+        draw.line([(x, y - 8), (x, y + h + 8)], fill=(0, 160, 0), width=2)
+        draw.line([(x + w, y - 8), (x + w, y + h + 8)], fill=(255, 0, 255), width=2)
+    else:
+        draw.line([(x - 8, y), (x + w + 8, y)], fill=(255, 0, 255), width=2)
+        draw.line([(x - 8, y + h), (x + w + 8, y + h)], fill=(0, 160, 0), width=2)
+    for p in pix:
+        if bar_orientation == "horizontal":
+            draw.line([(p, image.height - 6), (p, image.height)], fill=(0, 90, 255), width=2)
+        else:
+            draw.line([(0, p), (6, p)], fill=(0, 90, 255), width=2)
+    caption = (
+        f"compute_bar_height: far end={far:.4g}, near end={near:.4g} -> value={value:.4g} [{rule}]"
+        + (f" ({title})" if title else "")
+        + f"\naxis values={vals}"
+    )
+    emit_visual(add_caption_banner(vis, caption, 13), "compute_bar_height")
+    return float(value)
 
-    raise ValueError(f"Hướng thanh cột không hợp lệ: '{bar_orientation}'.")
+
+# =============================================================================
+# 4-5. get_boxplot, compute_boxplot_entity (Box plot, Candlestick)
+# =============================================================================
+def _rect_contours(arr: np.ndarray, min_area: int) -> list[_Candidate]:
+    """Tìm hình chữ nhật theo đường viền (cho boxplot không tô màu).
+
+    Args:
+        arr: Ảnh RGB dạng mảng.
+        min_area: Diện tích tối thiểu.
+
+    Returns:
+        Danh sách ứng viên (hộp viền ngoài).
+    """
+    h, w = arr.shape[:2]
+    bg = estimate_background_color(arr)
+    edges = (color_distance(arr, bg) > 60).astype(np.uint8)
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    out: list[_Candidate] = []
+    for c in contours:
+        x, y, cw, ch = cv2.boundingRect(c)
+        if cw * ch < min_area or cw * ch > 0.4 * h * w or cw < 4 or ch < 4:
+            continue
+        peri = cv2.arcLength(c, True)
+        approx = cv2.approxPolyDP(c, 0.03 * peri, True)
+        if len(approx) != 4 or abs(cv2.contourArea(c)) < 0.8 * cw * ch:
+            continue
+        if any(abs(x - o.bbox[0]) <= 4 and abs(y - o.bbox[1]) <= 4 and abs(cw - o.bbox[2]) <= 8 for o in out):
+            continue
+        rgb = dominant_color(arr[y + ch // 4: y + 3 * ch // 4, x + cw // 4: x + 3 * cw // 4], exclude=[bg]) or bg
+        out.append(_Candidate(bbox=(x, y, cw, ch), area=cw * ch, rgb=rgb))
+    return out
 
 
+def _group_box_segments(cands: list[_Candidate], vertical: bool) -> list[list[_Candidate]]:
+    """Gộp các đoạn hộp liền kề trong cùng một cột/hàng thành một boxplot (hộp thường bị tách đôi bởi
+    đường trung vị).
+
+    Args:
+        cands: Ứng viên đoạn hộp.
+        vertical: True với boxplot đứng.
+
+    Returns:
+        Danh sách nhóm, mỗi nhóm là các đoạn của một boxplot.
+    """
+    groups: list[list[_Candidate]] = []
+    for c in sorted(cands, key=lambda c: (c.cx, c.cy) if vertical else (c.cy, c.cx)):
+        placed = False
+        for g in groups:
+            ref = g[0]
+            if vertical:
+                ov = min(c.bbox[0] + c.bbox[2], ref.bbox[0] + ref.bbox[2]) - max(c.bbox[0], ref.bbox[0])
+                narrow = min(c.bbox[2], ref.bbox[2])
+                near = any(abs(c.bbox[1] - (o.bbox[1] + o.bbox[3])) <= 5 or abs(o.bbox[1] - (c.bbox[1] + c.bbox[3])) <= 5 for o in g)
+            else:
+                ov = min(c.bbox[1] + c.bbox[3], ref.bbox[1] + ref.bbox[3]) - max(c.bbox[1], ref.bbox[1])
+                narrow = min(c.bbox[3], ref.bbox[3])
+                near = any(abs(c.bbox[0] - (o.bbox[0] + o.bbox[2])) <= 5 or abs(o.bbox[0] - (c.bbox[0] + c.bbox[2])) <= 5 for o in g)
+            if ov >= 0.6 * narrow and near:
+                g.append(c)
+                placed = True
+                break
+        if not placed:
+            groups.append([c])
+    return groups
+
+
+@chart_tool("chart_specific")
 def get_boxplot(
     image: Image.Image,
-    masks: list[dict[str, Any]],
+    masks: list[dict[str, Any]] | None = None,
     rgb_of_interest: tuple[int, int, int] | None = None,
     ticker_label: str | None = None,
     box_labels_of_interest: list[int] | None = None,
     boxplot_orientation: str = "vertical",
     axis_threshold: float = 0.15,
-) -> list[tuple[int, int, int, int]]:
-    """Lọc lấy danh sách bounding box các phân đoạn của boxplot mục tiêu."""
-    raise NotImplementedError("TODO: Cài đặt get_boxplot() nếu bộ đánh giá của nhóm có Box Plot.")
+) -> list[Box]:
+    """Tìm các đoạn hộp của boxplot (hoặc thân nến) theo màu, nhãn trục hoặc chỉ số mask.
+
+    Args:
+        image: Ảnh biểu đồ.
+        masks: Mask từ segment_and_mark (tùy chọn; không có thì tự tìm theo màu/đường viền).
+        rgb_of_interest: Màu hộp cần tìm.
+        ticker_label: Nhãn trục của hộp (ví dụ "Tuesday", "2018").
+        box_labels_of_interest: Số nhãn mask (theo ảnh labeled của segment_and_mark).
+        boxplot_orientation: "vertical" hoặc "horizontal".
+        axis_threshold: Tỉ lệ ảnh quét tìm nhãn trục.
+
+    Returns:
+        Danh sách hộp (x, y, w, h) các đoạn của boxplot mục tiêu (thường 1-2 đoạn tách bởi trung vị).
+        Nếu không lọc theo nhãn/chỉ số thì trả về đoạn của tất cả boxplot tìm được.
+    """
+    image = ensure_pil(image)
+    arr = to_rgb_array(image)
+    h, w = arr.shape[:2]
+    vertical = boxplot_orientation == "vertical"
+    min_area = max(20, int(0.00005 * h * w))
+    bg = estimate_background_color(arr)
+
+    if masks and box_labels_of_interest:
+        by_label = {int(m.get("label", i + 1)): m for i, m in enumerate(masks)}
+        cands = [
+            _Candidate(tuple(int(v) for v in by_label[i]["bbox"]), int(by_label[i]["area"]),
+                       tuple(by_label[i].get("rgb", (0, 0, 0))))
+            for i in box_labels_of_interest if int(i) in by_label
+        ]
+        method = f"mask labels {list(box_labels_of_interest)}"
+    else:
+        if masks:
+            cands = [
+                _Candidate(tuple(int(v) for v in m["bbox"]), int(m["area"]),
+                           tuple(m.get("rgb") or dominant_color(arr[m["segmentation"]], exclude=[bg]) or (0, 0, 0)))
+                for m in masks if rectangularity(int(m["area"]), tuple(m["bbox"])) >= 0.6
+            ]
+            method = "segment_and_mark masks"
+        elif rgb_of_interest is not None:
+            cands = _rect_candidates_from_mask(color_mask(arr, rgb_of_interest, 32), arr, min_area)
+            method = f"color components of RGB {tuple(rgb_of_interest)}"
+        else:
+            fg = foreground_mask(arr, bg, 40)
+            px = arr.astype(np.int16)
+            sat = px.max(axis=-1) - px.min(axis=-1)
+            colored = fg & (sat > 25)
+            cands = _rect_candidates_from_mask(colored, arr, min_area, 0.7) + _rect_contours(arr, min_area)
+            method = "colored components + rectangle contours"
+        if rgb_of_interest is not None and masks:
+            cands = [c for c in cands if np.linalg.norm(np.array(c.rgb) - np.array(rgb_of_interest)) <= 45]
+
+    groups = _group_box_segments(cands, vertical)
+    label_box = None
+    if ticker_label is not None and groups:
+        center, label_box, _ = _locate_ticker(image, str(ticker_label), "x" if vertical else "y", axis_threshold)
+        def dist(g: list[_Candidate]) -> float:
+            """Khoảng cách từ tâm nhóm tới nhãn trục.
+
+            Args:
+                g: Nhóm đoạn hộp.
+
+            Returns:
+                Khoảng cách (pixel).
+            """
+            return abs(np.mean([c.cx for c in g]) - center) if vertical else abs(np.mean([c.cy for c in g]) - center)
+        groups = [min(groups, key=dist)]
+    if ticker_label is not None or box_labels_of_interest:
+        selected = [c for g in groups[:1] for c in g]
+    else:
+        selected = [c for g in groups for c in g]
+
+    boxes = [tuple(int(v) for v in c.bbox) for c in selected]
+    vis = _draw_boxes(image, [c.bbox for c in cands], None, label_box)
+    draw = ImageDraw.Draw(vis)
+    for (x, y, bw, bh) in boxes:
+        draw.rectangle([x - 2, y - 2, x + bw + 2, y + bh + 2], outline=(255, 0, 0), width=3)
+    emit_visual(add_caption_banner(vis, f"get_boxplot ({method}): {len(boxes)} segment(s) {boxes}", 13), "get_boxplot")
+    return boxes
 
 
+def _scan_whisker(fg: np.ndarray, start: int, step: int, line_idx: list[int], vertical: bool, gap_tol: int = 4) -> int:
+    """Quét dọc theo trục giữa của hộp ra ngoài để tìm đầu mút râu (whisker).
+
+    Args:
+        fg: Mặt nạ pixel thuộc màu râu.
+        start: Vị trí bắt đầu (mép hộp).
+        step: -1 (lên/trái) hoặc +1 (xuống/phải).
+        line_idx: Các chỉ số cột (hộp đứng) hoặc hàng (hộp ngang) của đường giữa.
+        vertical: True với hộp đứng.
+        gap_tol: Số pixel trống liên tiếp tối đa cho phép (râu nét đứt).
+
+    Returns:
+        Vị trí đầu mút râu (bằng `start` nếu không có râu).
+    """
+    limit = fg.shape[0] if vertical else fg.shape[1]
+    last, gap, pos = start, 0, start + step
+    while 0 <= pos < limit:
+        hit = fg[pos, line_idx].any() if vertical else fg[line_idx, pos].any()
+        if hit:
+            last, gap = pos, 0
+        else:
+            gap += 1
+            if gap > gap_tol:
+                break
+        pos += step
+    return last
+
+
+@chart_tool("chart_specific")
 def compute_boxplot_entity(
     image: Image.Image,
-    boxplot_of_interest: list[tuple[int, int, int, int]],
+    boxplot_of_interest: list[Box],
     boxplot_orientation: str = "vertical",
     entity_of_interest: str = "median",
     axis_threshold: float = 0.15,
     x_axis_tickers: list[str] | None = None,
     y_axis_tickers: list[str] | None = None,
 ) -> float:
-    """Tính các đại lượng thống kê (min, max, median, q1, q3, range, iqr) của boxplot."""
-    raise NotImplementedError("TODO: Cài đặt compute_boxplot_entity() cho Box Plot.")
+    """Tính một đại lượng thống kê của boxplot bằng cách quy đổi tọa độ pixel sang giá trị trục.
+
+    Q1/Q3 là hai mép hộp, trung vị là đường chia giữa hai đoạn (hoặc đường tương phản trong hộp),
+    min/max là đầu mút râu tìm bằng cách quét dọc đường giữa. Với nến (candlestick): q3/q1 = đỉnh/đáy
+    thân nến, max/min = đỉnh/đáy bấc (high/low).
+
+    Args:
+        image: Ảnh biểu đồ.
+        boxplot_of_interest: Danh sách hộp (x, y, w, h) từ get_boxplot.
+        boxplot_orientation: "vertical" hoặc "horizontal".
+        entity_of_interest: "median" | "q2" | "q1" | "q3" | "min" | "max" | "range" | "iqr".
+        axis_threshold: Tỉ lệ ảnh quét tìm mốc trục.
+        x_axis_tickers: Mốc trục x đọc sẵn (boxplot ngang).
+        y_axis_tickers: Mốc trục y đọc sẵn (boxplot đứng).
+
+    Returns:
+        Giá trị đại lượng theo đơn vị trục.
+
+    Raises:
+        ValueError: Nếu danh sách hộp rỗng hoặc đại lượng không hỗ trợ.
+    """
+    image = ensure_pil(image)
+    if not boxplot_of_interest:
+        raise ValueError("boxplot_of_interest rỗng: get_boxplot không tìm thấy hộp.")
+    entity = entity_of_interest.lower().strip()
+    if entity not in ("median", "q2", "q1", "q3", "min", "max", "range", "iqr"):
+        raise ValueError(f"entity_of_interest không hỗ trợ: '{entity_of_interest}'.")
+    vertical = boxplot_orientation == "vertical"
+    arr = to_rgb_array(image)
+    bg = estimate_background_color(arr)
+    xs1 = min(b[0] for b in boxplot_of_interest)
+    ys1 = min(b[1] for b in boxplot_of_interest)
+    xs2 = max(b[0] + b[2] for b in boxplot_of_interest)
+    ys2 = max(b[1] + b[3] for b in boxplot_of_interest)
+    segs = sorted(boxplot_of_interest, key=lambda b: b[1] if vertical else b[0])
+
+    if vertical:
+        lo_edge, hi_edge = ys2, ys1  # pixel của Q1 (dưới) và Q3 (trên)
+        mid = (xs1 + xs2) // 2
+        line_idx = list(range(max(0, mid - 1), min(arr.shape[1], mid + 2)))
+    else:
+        lo_edge, hi_edge = xs1, xs2
+        mid = (ys1 + ys2) // 2
+        line_idx = list(range(max(0, mid - 1), min(arr.shape[0], mid + 2)))
+
+    # Trung vị
+    if len(segs) >= 2:
+        med_px = (segs[0][1] + segs[0][3] + segs[1][1]) / 2.0 if vertical else (segs[0][0] + segs[0][2] + segs[1][0]) / 2.0
+        med_rule = "boundary between segments"
+    else:
+        inner = arr[ys1:ys2, xs1:xs2]
+        fill = dominant_color(inner, exclude=[bg]) or bg
+        if vertical:
+            band = arr[ys1 + 2: ys2 - 2, xs1 + (xs2 - xs1) // 4: xs2 - (xs2 - xs1) // 4]
+            score = (color_distance(band, fill) > 60).mean(axis=1) if band.size else np.array([])
+            offset = ys1 + 2
+        else:
+            band = arr[ys1 + (ys2 - ys1) // 4: ys2 - (ys2 - ys1) // 4, xs1 + 2: xs2 - 2]
+            score = (color_distance(band, fill) > 60).mean(axis=0) if band.size else np.array([])
+            offset = xs1 + 2
+        if score.size and score.max() >= 0.6:
+            med_px = offset + float(np.argmax(score))
+            med_rule = "contrasting line inside box"
+        else:
+            med_px = (ys1 + ys2) / 2.0 if vertical else (xs1 + xs2) / 2.0
+            med_rule = "box center (no median line found)"
+
+    # Râu: chỉ đếm pixel cùng màu với râu ngay sát mép hộp
+    if vertical:
+        probe = arr[max(0, ys1 - 6): ys1, line_idx].reshape(-1, 3)
+    else:
+        probe = arr[line_idx, xs2: xs2 + 6].reshape(-1, 3)
+    wcolor = dominant_color(probe, exclude=[bg])
+    wmask = color_distance(arr, wcolor) <= 60 if wcolor is not None else foreground_mask(arr, bg, 40)
+    if vertical:
+        top_px = _scan_whisker(wmask, ys1, -1, line_idx, True)
+        bot_px = _scan_whisker(wmask, ys2 - 1, +1, line_idx, True)
+        max_px, min_px = top_px, bot_px
+    else:
+        max_px = _scan_whisker(wmask, xs2 - 1, +1, line_idx, False)
+        min_px = _scan_whisker(wmask, xs1, -1, line_idx, False)
+
+    if vertical:
+        vals, pix = axis_localizer(image, axis="y", axis_threshold=max(axis_threshold, 0.15), axis_tickers=y_axis_tickers)
+    else:
+        vals, pix = axis_localizer(image, axis="x", axis_threshold=max(axis_threshold, 0.15), axis_tickers=x_axis_tickers)
+
+    def v(p: float) -> float:
+        """Quy đổi pixel -> giá trị trục.
+
+        Args:
+            p: Tọa độ pixel.
+
+        Returns:
+            Giá trị trục.
+        """
+        return interpolate_pixel_to_value(p, vals, pix)
+
+    stats = {
+        "q1": v(lo_edge), "q3": v(hi_edge), "median": v(med_px),
+        "min": v(min_px), "max": v(max_px),
+    }
+    stats["q2"] = stats["median"]
+    stats["iqr"] = stats["q3"] - stats["q1"]
+    stats["range"] = stats["max"] - stats["min"]
+
+    vis = image.copy()
+    draw = ImageDraw.Draw(vis)
+    marks = [("q3", hi_edge, (255, 0, 255)), ("median", med_px, (255, 0, 0)), ("q1", lo_edge, (0, 160, 0)),
+             ("max", max_px, (0, 90, 255)), ("min", min_px, (255, 140, 0))]
+    for name, p, col in marks:
+        if vertical:
+            draw.line([(xs1 - 12, p), (xs2 + 12, p)], fill=col, width=2)
+            draw.text((xs2 + 14, p - 7), name, fill=col)
+        else:
+            draw.line([(p, ys1 - 12), (p, ys2 + 12)], fill=col, width=2)
+            draw.text((p + 2, ys1 - 26), name, fill=col)
+    caption = (
+        "compute_boxplot_entity: " + ", ".join(f"{k}={stats[k]:.4g}" for k in ("min", "q1", "median", "q3", "max"))
+        + f"\n-> {entity} = {stats[entity]:.4g} (median rule: {med_rule})"
+    )
+    emit_visual(add_caption_banner(vis, caption, 13), "compute_boxplot_entity")
+    return float(stats[entity])
 
 
+# =============================================================================
+# 6. get_edgepoints (Line, Area, Scatter)
+# =============================================================================
+def _target_mask(
+    arr: np.ndarray,
+    masks: list[dict[str, Any]] | None,
+    rgb_of_interest: tuple[int, int, int] | None,
+    mask_labels_of_interest: list[int] | None,
+    tolerance: float = 35.0,
+) -> tuple[np.ndarray, str]:
+    """Dựng mặt nạ của chuỗi dữ liệu mục tiêu từ chỉ số mask, màu, hoặc toàn bộ tiền cảnh.
+
+    Args:
+        arr: Ảnh RGB dạng mảng.
+        masks: Mask SAM (tùy chọn).
+        rgb_of_interest: Màu chuỗi.
+        mask_labels_of_interest: Số nhãn mask.
+        tolerance: Ngưỡng màu.
+
+    Returns:
+        Cặp (mặt nạ bool, mô tả).
+    """
+    if masks and mask_labels_of_interest:
+        by_label = {int(m.get("label", i + 1)): m for i, m in enumerate(masks)}
+        sel = np.zeros(arr.shape[:2], dtype=bool)
+        for i in mask_labels_of_interest:
+            if int(i) in by_label:
+                sel |= by_label[int(i)]["segmentation"]
+        return sel, f"mask labels {list(mask_labels_of_interest)}"
+    if rgb_of_interest is not None:
+        return color_mask(arr, rgb_of_interest, tolerance), f"RGB {tuple(rgb_of_interest)}"
+    return foreground_mask(arr, tolerance=40), "all foreground"
+
+
+def _runs(column: np.ndarray) -> list[tuple[int, int]]:
+    """Tìm các đoạn True liên tiếp trong một vector bool.
+
+    Args:
+        column: Vector bool.
+
+    Returns:
+        Danh sách (chỉ số đầu, chỉ số cuối) của từng đoạn.
+    """
+    idx = np.flatnonzero(column)
+    if idx.size == 0:
+        return []
+    splits = np.where(np.diff(idx) > 1)[0]
+    starts = np.concatenate([[idx[0]], idx[splits + 1]])
+    ends = np.concatenate([idx[splits], [idx[-1]]])
+    return list(zip(starts.tolist(), ends.tolist()))
+
+
+@chart_tool("chart_specific")
 def get_edgepoints(
     image: Image.Image,
     masks: list[dict[str, Any]] | None = None,
@@ -133,31 +862,339 @@ def get_edgepoints(
     lineplot_get_dot: bool = False,
     axis_threshold: float = 0.15,
 ) -> list[tuple[int, int]]:
-    """Quét vuông góc từ tâm nhãn trục để tìm tọa độ điểm biên trên biểu đồ Line, Area, Scatter."""
-    # TODO: Ưu tiên cài đặt công cụ này cho các biểu đồ đường Unannotated từ OWID/OECD trong archive/
-    raise NotImplementedError(
-        "TODO: Cài đặt get_edgepoints() bằng cách định vị tọa độ ticker_label qua OCR rồi quét cột pixel theo rgb_of_interest."
+    """Tìm điểm biên của một chuỗi dữ liệu bằng cách quét vuông góc tại vị trí nhãn trục.
+
+    Args:
+        image: Ảnh biểu đồ (nên đã clean_chart_image để bỏ marker chú giải cùng màu).
+        masks: Mask SAM (tùy chọn).
+        rgb_of_interest: Màu chuỗi (đường, vùng, điểm).
+        ticker_label: Nhãn trục cần quét (ví dụ "2019", "Q3"); None = trả về tâm các phần tử rời
+            (hữu ích cho scatter/bubble).
+        mask_labels_of_interest: Số nhãn mask của chuỗi.
+        chart_orientation: "vertical" (quét dọc tại nhãn trục x) hoặc "horizontal" (quét ngang tại
+            nhãn trục y).
+        lineplot_get_dot: True với biểu đồ đường (trả về 1 điểm giữa nét vẽ); False với biểu đồ vùng
+            (trả về 2 điểm biên).
+        axis_threshold: Tỉ lệ ảnh quét tìm nhãn trục.
+
+    Returns:
+        - Có ticker_label, vertical: [(x, top_y), (x, bottom_y)] hoặc [(x, y)] nếu lineplot_get_dot.
+        - Có ticker_label, horizontal: [(left_x, y), (right_x, y)] hoặc [(x, y)].
+        - Không có ticker_label: tâm (x, y) của các thành phần liên thông, sắp theo x.
+
+    Raises:
+        ValueError: Nếu không có pixel nào của chuỗi gần vị trí nhãn.
+    """
+    image = ensure_pil(image)
+    arr = to_rgb_array(image)
+    h, w = arr.shape[:2]
+    target, desc = _target_mask(arr, masks, rgb_of_interest, mask_labels_of_interest)
+    vertical = chart_orientation == "vertical"
+
+    if ticker_label is None:
+        comps = connected_components(target, min_area=max(3, int(0.000005 * h * w)))
+        pts = sorted((int(round(c.centroid[0])), int(round(c.centroid[1]))) for c in comps)
+        vis = overlay_mask(image, target, (255, 0, 0), 0.5, dim_rest=0.5)
+        draw = ImageDraw.Draw(vis)
+        for (px, py) in pts[:200]:
+            draw.ellipse([px - 5, py - 5, px + 5, py + 5], outline=(0, 90, 255), width=2)
+        emit_visual(add_caption_banner(vis, f"get_edgepoints ({desc}): {len(pts)} element centers {pts[:12]}", 13),
+                    "get_edgepoints")
+        return pts
+
+    center, label_box, how = _locate_ticker(image, str(ticker_label), "x" if vertical else "y", axis_threshold)
+    c = int(round(center))
+    limit = w if vertical else h
+    found: list[tuple[int, int]] | None = None
+    used = c
+    for off in [0] + [s * d for d in range(1, 13) for s in (1, -1)]:
+        pos = c + off
+        if not (0 <= pos < limit):
+            continue
+        line = target[:, pos] if vertical else target[pos, :]
+        runs = _runs(line)
+        if runs:
+            found, used = runs, pos
+            break
+    if not found:
+        raise ValueError(
+            f"get_edgepoints: không có pixel của chuỗi ({desc}) gần nhãn '{ticker_label}' (vị trí {c}px). "
+            "Hãy kiểm tra màu chuỗi hoặc làm sạch ảnh."
+        )
+
+    if lineplot_get_dot:
+        # Chọn đoạn gần trung vị của các đoạn ở cột lân cận (bỏ qua nhiễu, chữ cùng màu)
+        neighbor_centers = []
+        for d in range(-15, 16, 3):
+            pos = used + d
+            if 0 <= pos < limit:
+                line = target[:, pos] if vertical else target[pos, :]
+                neighbor_centers += [(a + b) / 2.0 for a, b in _runs(line)]
+        ref = float(np.median(neighbor_centers)) if neighbor_centers else None
+        best = min(found, key=lambda r: abs((r[0] + r[1]) / 2.0 - ref) if ref is not None else -(r[1] - r[0]))
+        mid_pt = int(round((best[0] + best[1]) / 2.0))
+        points = [(used, mid_pt)] if vertical else [(mid_pt, used)]
+    else:
+        lo, hi = min(r[0] for r in found), max(r[1] for r in found)
+        points = [(used, lo), (used, hi)] if vertical else [(lo, used), (hi, used)]
+
+    vis = overlay_mask(image, target, (255, 0, 0), 0.45, dim_rest=0.4)
+    draw = ImageDraw.Draw(vis)
+    if vertical:
+        draw.line([(used, 0), (used, h)], fill=(0, 170, 0), width=1)
+    else:
+        draw.line([(0, used), (w, used)], fill=(0, 170, 0), width=1)
+    if label_box is not None:
+        draw.rectangle(list(label_box), outline=(0, 170, 0), width=3)
+    for (px, py) in points:
+        draw.ellipse([px - 6, py - 6, px + 6, py + 6], outline=(0, 0, 255), width=3)
+    emit_visual(
+        add_caption_banner(vis, f"get_edgepoints ({desc}) at '{ticker_label}' ({how}): {points}", 13),
+        "get_edgepoints",
     )
+    return [(int(px), int(py)) for px, py in points]
 
 
+# =============================================================================
+# 7-9. get_radial, analyze_radial_geometry, estimate_radial_value (Radial bar, Rose, Radar)
+# =============================================================================
+class RadialSegment:
+    """Phân đoạn hình tròn/cực tìm được bởi get_radial.
+
+    In ra như hộp (x, y, w, h) giống paper; kèm `contour` (mảng Nx1x2) và `mask` để dùng tiếp.
+
+    Attributes:
+        bbox: Hộp bao (x, y, w, h).
+        contour: Contour OpenCV của phân đoạn.
+        mask: Mặt nạ bool của phân đoạn.
+    """
+
+    def __init__(self, bbox: Box, contour: np.ndarray, mask: np.ndarray):
+        """Khởi tạo phân đoạn.
+
+        Args:
+            bbox: Hộp bao.
+            contour: Contour OpenCV.
+            mask: Mặt nạ bool.
+        """
+        self.bbox = bbox
+        self.contour = contour
+        self.mask = mask
+
+    def __iter__(self):
+        """Cho phép unpack `x, y, w, h = segment`.
+
+        Returns:
+            Iterator qua bbox.
+        """
+        return iter(self.bbox)
+
+    def __getitem__(self, i: int) -> int:
+        """Truy cập phần tử bbox theo chỉ số.
+
+        Args:
+            i: Chỉ số 0-3.
+
+        Returns:
+            Thành phần bbox.
+        """
+        return self.bbox[i]
+
+    def __repr__(self) -> str:
+        """Biểu diễn ngắn gọn.
+
+        Returns:
+            Chuỗi dạng RadialSegment(bbox=(x, y, w, h)).
+        """
+        return f"RadialSegment(bbox={self.bbox}, contour_points={len(self.contour)})"
+
+
+@chart_tool("chart_specific")
 def get_radial(
     image: Image.Image,
     rgb_of_interest: tuple[int, int, int] | None = None,
     ticker_label: str | None = None,
     segmentation_model: str = "color",
-) -> tuple[int, int, int, int]:
-    """Lấy tọa độ phân đoạn trên biểu đồ Radial Bar."""
-    raise NotImplementedError("TODO: Cài đặt get_radial() nếu bộ đánh giá có Radial Bar.")
+) -> RadialSegment:
+    """Tìm phân đoạn của biểu đồ cực (radial bar, rose, radar) theo màu hoặc theo mask SAM.
+
+    Args:
+        image: Ảnh biểu đồ (nên đã clean_chart_image).
+        rgb_of_interest: Màu phân đoạn (từ get_marker_rgb).
+        ticker_label: Nhãn hạng mục; khi có nhiều phân đoạn cùng màu thì chọn phân đoạn gần nhãn nhất.
+        segmentation_model: "color" (mặc định) hoặc "SAM".
+
+    Returns:
+        `RadialSegment` (bbox, contour, mask) của phân đoạn mục tiêu.
+
+    Raises:
+        ValueError: Nếu không tìm thấy phân đoạn.
+    """
+    image = ensure_pil(image)
+    arr = to_rgb_array(image)
+    h, w = arr.shape[:2]
+    reg = get_vision_registry()
+    if segmentation_model.upper() == "SAM" and reg.sam_available():
+        raw = reg.generate_sam_masks(image, min_area=int(0.0005 * h * w))
+        masks = filter_masks(raw, arr, int(0.0005 * h * w), 0.9, 0.98, 0.9, False)
+        bg = estimate_background_color(arr)
+        comps = []
+        for m in masks:
+            rgb = dominant_color(arr[m["segmentation"]], exclude=[bg]) or (0, 0, 0)
+            if rgb_of_interest is None or np.linalg.norm(np.array(rgb) - np.array(rgb_of_interest)) <= 45:
+                comps.append(m["segmentation"])
+        method = "SAM"
+    else:
+        if rgb_of_interest is None:
+            raise ValueError("get_radial với segmentation_model='color' cần rgb_of_interest.")
+        mask = color_mask(arr, rgb_of_interest, 35)
+        mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)).astype(bool)
+        comps = [c.mask for c in connected_components(mask, min_area=max(20, int(0.00005 * h * w)))]
+        method = "color"
+    if not comps:
+        raise ValueError(f"get_radial: không tìm thấy phân đoạn ({method}, RGB={rgb_of_interest}).")
+
+    chosen = comps[0]
+    if ticker_label is not None and len(comps) > 1:
+        matches = find_text_boxes(image, str(ticker_label), min_score=80)
+        if matches:
+            lx, ly = matches[0].center
+
+            def d(m: np.ndarray) -> float:
+                """Khoảng cách từ pixel gần nhất của mask tới nhãn.
+
+                Args:
+                    m: Mặt nạ.
+
+                Returns:
+                    Khoảng cách (pixel).
+                """
+                ys, xs = np.nonzero(m)
+                return float(np.min((xs - lx) ** 2 + (ys - ly) ** 2))
+
+            chosen = min(comps, key=d)
+    contours, _ = cv2.findContours(chosen.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    contour = max(contours, key=cv2.contourArea)
+    bbox = tuple(int(v) for v in cv2.boundingRect(contour))
+    vis = overlay_mask(image, chosen, (255, 0, 0), 0.5, dim_rest=0.4)
+    canvas = np.array(vis)
+    cv2.drawContours(canvas, [contour], -1, (0, 0, 255), 2)
+    emit_visual(add_caption_banner(Image.fromarray(canvas), f"get_radial ({method}): bbox={bbox}", 13), "get_radial")
+    return RadialSegment(bbox=bbox, contour=contour, mask=chosen)
 
 
+def _estimate_polar_center(arr: np.ndarray) -> tuple[float, float, float]:
+    """Ước lượng tâm và bán kính vòng ngoài của biểu đồ cực bằng Hough circle, lùi về hộp tiền cảnh.
+
+    Args:
+        arr: Ảnh RGB dạng mảng.
+
+    Returns:
+        Bộ (cx, cy, r_outer).
+    """
+    h, w = arr.shape[:2]
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    gray = cv2.medianBlur(gray, 3)
+    circles = cv2.HoughCircles(
+        gray, cv2.HOUGH_GRADIENT, dp=1.2, minDist=5, param1=80, param2=40,
+        minRadius=int(0.08 * min(h, w)), maxRadius=int(0.55 * min(h, w)),
+    )
+    if circles is not None and len(circles[0]) >= 2:
+        c = circles[0]
+        cx, cy = float(np.median(c[:, 0])), float(np.median(c[:, 1]))
+        close = c[(np.abs(c[:, 0] - cx) < 0.03 * w) & (np.abs(c[:, 1] - cy) < 0.03 * h)]
+        if len(close):
+            return cx, cy, float(close[:, 2].max())
+    fg = foreground_mask(arr, tolerance=40)
+    fg[: int(0.1 * h)] = False  # bỏ vùng tiêu đề
+    ys, xs = np.nonzero(fg)
+    if len(xs) == 0:
+        return w / 2.0, h / 2.0, min(w, h) / 2.0
+    x1, x2, y1, y2 = np.percentile(xs, 2), np.percentile(xs, 98), np.percentile(ys, 2), np.percentile(ys, 98)
+    return (x1 + x2) / 2.0, (y1 + y2) / 2.0, min(x2 - x1, y2 - y1) / 2.0
+
+
+@chart_tool("chart_specific")
 def analyze_radial_geometry(
     image: Image.Image,
-    contour_of_interest: np.ndarray,
+    contour_of_interest: Any,
+    ticker_label: str | None = None,
+    center: tuple[float, float] | None = None,
+    r_outer: float | None = None,
 ) -> tuple[Image.Image, int, int, float, float]:
-    """Xác định tâm, bán kính vòng ngoài và bán kính cực đại của contour trên Radial Bar."""
-    raise NotImplementedError("TODO: Cài đặt analyze_radial_geometry() cho Radial Bar.")
+    """Ước lượng hình học cực cho phân đoạn mục tiêu: tâm, bán kính vòng ngoài, bán kính cực đại.
+
+    Args:
+        image: Ảnh biểu đồ.
+        contour_of_interest: `RadialSegment` từ get_radial, hoặc contour numpy (Nx1x2).
+        ticker_label: (Radar) nhãn trục hạng mục; khi có, r_max là bán kính của phân đoạn theo HƯỚNG
+            của nhãn đó (thay vì bán kính lớn nhất).
+        center: Ghi đè tâm (cx, cy) nếu ước lượng tự động sai (nhìn ảnh kiểm chứng để quyết định).
+        r_outer: Ghi đè bán kính vòng ngoài (ứng với giá trị lớn nhất của thang đo).
+
+    Returns:
+        Bộ (ảnh trực quan, center_x, center_y, r_outer, r_max).
+
+    Raises:
+        ValueError: Nếu contour rỗng.
+    """
+    image = ensure_pil(image)
+    arr = to_rgb_array(image)
+    h, w = arr.shape[:2]
+    if isinstance(contour_of_interest, RadialSegment):
+        contour, seg_mask = contour_of_interest.contour, contour_of_interest.mask
+    else:
+        contour = np.asarray(contour_of_interest).reshape(-1, 1, 2).astype(np.int32)
+        seg_mask = None
+    if contour.size == 0:
+        raise ValueError("contour_of_interest rỗng.")
+
+    est_cx, est_cy, est_r = _estimate_polar_center(arr)
+    cx, cy = center if center is not None else (est_cx, est_cy)
+    r_out = float(r_outer) if r_outer is not None else est_r
+
+    filled = np.zeros((h, w), dtype=np.uint8)
+    cv2.drawContours(filled, [contour], -1, 1, thickness=cv2.FILLED)
+    if seg_mask is not None:
+        filled |= seg_mask.astype(np.uint8)
+    pts = contour.reshape(-1, 2).astype(float)
+    dists = np.hypot(pts[:, 0] - cx, pts[:, 1] - cy)
+    r_max = float(dists.max())
+    far_pt = pts[int(np.argmax(dists))]
+    mode = "max radius"
+
+    if ticker_label is not None:
+        matches = find_text_boxes(image, str(ticker_label), min_score=80)
+        if matches:
+            lx, ly = matches[0].center
+            theta = math.atan2(ly - cy, lx - cx)
+            r_dir = 0.0
+            for r in np.arange(0, 0.75 * max(h, w), 0.5):
+                px, py = int(round(cx + r * math.cos(theta))), int(round(cy + r * math.sin(theta)))
+                if not (0 <= px < w and 0 <= py < h):
+                    break
+                if filled[py, px]:
+                    r_dir = float(r)
+            if r_dir > 0:
+                r_max = r_dir
+                far_pt = np.array([cx + r_dir * math.cos(theta), cy + r_dir * math.sin(theta)])
+                mode = f"radius along direction of '{ticker_label}'"
+
+    vis = image.copy()
+    draw = ImageDraw.Draw(vis)
+    draw.ellipse([cx - r_out, cy - r_out, cx + r_out, cy + r_out], outline=(255, 0, 255), width=3)
+    draw.ellipse([cx - 5, cy - 5, cx + 5, cy + 5], fill=(0, 0, 0))
+    draw.line([(cx, cy), (float(far_pt[0]), float(far_pt[1]))], fill=(255, 0, 0), width=3)
+    vis = add_caption_banner(
+        vis,
+        f"analyze_radial_geometry: center=({cx:.0f},{cy:.0f}) r_outer={r_out:.1f} (fuchsia) "
+        f"r_max={r_max:.1f} (red, {mode})",
+        13,
+    )
+    return vis, int(round(cx)), int(round(cy)), float(r_out), float(r_max)
 
 
+@chart_tool("chart_specific")
 def estimate_radial_value(
     image: Image.Image,
     center_x: int,
@@ -166,7 +1203,22 @@ def estimate_radial_value(
     r_max: float,
     reference_circle_value: float = 100.0,
 ) -> float:
-    """Quy đổi tỉ lệ bán kính trên biểu đồ Radial Bar sang giá trị thực."""
+    """Quy đổi bán kính của phân đoạn sang giá trị theo tỉ lệ với vòng tham chiếu ngoài cùng.
+
+    Args:
+        image: Ảnh biểu đồ (giữ cho đúng chữ ký của paper).
+        center_x: Hoành độ tâm.
+        center_y: Tung độ tâm.
+        r_outer: Bán kính vòng ngoài.
+        r_max: Bán kính cực đại của phân đoạn.
+        reference_circle_value: Giá trị ứng với vòng ngoài (đọc từ mốc trục cực, mặc định 100).
+
+    Returns:
+        Giá trị ước lượng = r_max / r_outer * reference_circle_value.
+
+    Raises:
+        ValueError: Nếu r_outer <= 0.
+    """
     if r_outer <= 0:
         raise ValueError("Bán kính vòng ngoài r_outer phải lớn hơn 0.")
-    return float((r_max / r_outer) * reference_circle_value)
+    return float(r_max) / float(r_outer) * float(reference_circle_value)

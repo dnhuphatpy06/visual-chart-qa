@@ -1,0 +1,48 @@
+"""Kiểm tra parser giao thức ReAct / đáp án (ANSWER, TERMINATE, FALLBACK, code, JSON). Không chạy model.
+
+Usage:
+    python -m pytest tests/test_parsing.py -q
+    python tests/run_tests.py
+"""
+
+from __future__ import annotations
+
+from src.prompts.answer_parsing import (detect_fallback, extract_final_answer, extract_python_code, extract_thought,
+                                        has_terminate, parse_free_answer, parse_json_object, truncate_after_first_action)
+
+
+def test_final_answer_patterns() -> None:
+    """Nhận các mẫu kết thúc của paper và tiếng Việt; bỏ placeholder."""
+    assert extract_final_answer("THOUGHT: done\nANSWER: 4.2\nTERMINATE") == "4.2"
+    assert extract_final_answer("Step 1...\nMy final answer is {42}.") == "42"
+    assert extract_final_answer("Đáp án: 12") == "12"
+    assert extract_final_answer("ANSWER: <your answer> TERMINATE") is None
+    assert has_terminate("ANSWER: 1 TERMINATE")
+
+
+def test_fallback_detection() -> None:
+    """FALLBACK được nhận và lý do được trích."""
+    assert detect_fallback("THOUGHT: tools fail\nFALLBACK: no bars detected") == "no bars detected"
+    assert detect_fallback("ANSWER: 3") is None
+
+
+def test_code_extraction_and_truncation() -> None:
+    """Lấy code từ khối ```python``` và cắt phần model tự bịa sau ACTION đầu tiên."""
+    reply = "THOUGHT 0: look\nACTION 0:\n```python\nx = 1\nprint(x)\n```\nOBSERVATION: 1\nANSWER: 1 TERMINATE"
+    cut = truncate_after_first_action(reply)
+    assert "OBSERVATION" not in cut and "ANSWER" not in cut
+    assert extract_python_code(cut).strip() == "x = 1\nprint(x)"
+    assert extract_thought(cut).startswith("look")
+
+
+def test_json_object_parsing() -> None:
+    """Đọc JSON lỗi nhẹ (trailing comma, literal Python, bọc trong code block)."""
+    assert parse_json_object('```json\n{"a": 1, "b": [1, 2,],}\n```') == {"a": 1, "b": [1, 2]}
+    assert parse_json_object("{'a': True, 'b': None}") == {"a": True, "b": None}
+    assert parse_json_object("no json") is None
+
+
+def test_free_answer_parsing() -> None:
+    """Đáp án tự do của baseline: bỏ code block, lấy câu kết luận."""
+    assert parse_free_answer("Answer: 2016.", "zeroshot") == "2016"
+    assert parse_free_answer("```python\nprint(1)\n```\nMy final answer is 40%", "cot") == "40%"

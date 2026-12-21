@@ -8,7 +8,7 @@ Cấu trúc sau khi chạy:
     data/ChartX/ChartX_annotation_test.json
     data/ChartX/...                          (giải nén từ ChartX_png.zip)
 
-Ví dụ:
+Usage:
     python scripts/download_benchmarks.py
     python scripts/download_benchmarks.py --only chartx --out data
 """
@@ -48,6 +48,15 @@ BENCHMARKS: dict[str, dict] = {
 
 
 def _progress(total: int, desc: str):
+    """Tạo thanh tiến trình tqdm nếu có, ngược lại trả về đối tượng giả.
+
+    Args:
+        total: Tổng số byte.
+        desc: Mô tả.
+
+    Returns:
+        Đối tượng có update()/close().
+    """
     try:
         from tqdm import tqdm
 
@@ -105,6 +114,11 @@ def verify_chartbench(base: Path) -> None:
 
 
 def verify_chartx(base: Path) -> None:
+    """Kiểm tra nhanh ChartX sau giải nén (đọc annotation, tìm thử một ảnh).
+
+    Args:
+        base: Thư mục data/ChartX.
+    """
     ann = base / "ChartX_annotation_test.json"
     data = json.loads(ann.read_text(encoding="utf-8"))
     rel = data[0]["img"].lstrip("./")
@@ -116,6 +130,7 @@ def verify_chartx(base: Path) -> None:
 
 
 def main() -> None:
+    """Điểm vào: tải và giải nén các benchmark được chọn."""
     if hasattr(sys.stdout, "reconfigure"):  # tránh lỗi in tiếng Việt trên console Windows
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Tải ChartBench và ChartX (phần test).")

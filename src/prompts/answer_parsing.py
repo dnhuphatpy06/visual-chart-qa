@@ -1,0 +1,273 @@
+"""Tách thông tin có cấu trúc từ phản hồi của MLLM (dùng chung cho baseline, ReAct và ChartAgent).
+
+Các giao thức đầu ra được hỗ trợ:
+- ChartAgent: "THOUGHT i: ... ACTION i: ```python ...``` " ... "ANSWER: ... TERMINATE" hoặc "FALLBACK: <lý do>".
+- CoT (N.2.2): "My final answer is ...".
+- ReAct (N.2.3): "Thought: ... Action: ... Final Answer: ...".
+
+Quy tắc an toàn:
+- Bỏ khối code trước khi tìm đáp án (tránh bắt nhầm `print("ANSWER: ...")`).
+- Bỏ qua đáp án giữ chỗ như "<your answer>", "{answer here}".
+- Lấy lần xuất hiện CUỐI CÙNG của đáp án.
+
+Usage:
+    from src.prompts.answer_parsing import extract_final_answer, extract_python_code, parse_json_object
+    extract_final_answer("THOUGHT: ...\\nANSWER: 4.2\\nTERMINATE")    # "4.2"
+    extract_python_code("ACTION 0:\\n```python\\nprint(1)\\n```")     # "print(1)"
+    parse_json_object('```json\\n{"a": true}\\n```')                  # {"a": True}
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+from typing import Any
+
+_CODE_BLOCK_RE = re.compile(r"```(?:python|py)?[ \t]*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+_ANSWER_PATTERNS = (
+    re.compile(r"(?:^|\n)\s*\**\s*ANSWER\s*\**\s*:\s*(.+)", re.IGNORECASE),
+    re.compile(r"Final\s+Answer\s*\**\s*:\s*(.+)", re.IGNORECASE),
+    re.compile(r"My final answer is\s*:?\s*(.+)", re.IGNORECASE),
+    re.compile(r"(?:^|\n)\s*Đáp án(?: cuối cùng)?\s*:\s*(.+)", re.IGNORECASE),
+)
+_FALLBACK_RE = re.compile(r"(?:^|\n)\s*\**FALLBACK\**\s*:\s*(.*)", re.IGNORECASE)
+_PLACEHOLDER_RE = re.compile(r"^[<{\[]?\s*(your answer|answer here|answer|câu trả lời[^>}\]]*|đáp án[^>}\]]*)\s*[>}\]]?$", re.IGNORECASE)
+_THOUGHT_RE = re.compile(r"THOUGHT\s*\d*\s*:\s*(.*?)(?=\n\s*(?:ACTION|ANSWER|FALLBACK|Action|Final Answer)\b|\Z)", re.DOTALL | re.IGNORECASE)
+
+
+def strip_code_blocks(text: str) -> str:
+    """Bỏ mọi khối ```...``` khỏi văn bản.
+
+    Args:
+        text: Văn bản.
+
+    Returns:
+        Văn bản không còn khối code.
+    """
+    return re.sub(r"```.*?```", " ", text or "", flags=re.DOTALL)
+
+
+def _clean(ans: str) -> str:
+    """Làm sạch chuỗi đáp án: bỏ TERMINATE, dấu nháy/ngoặc bao, markdown, dấu chấm cuối.
+
+    Args:
+        ans: Đáp án thô (phần sau "ANSWER:").
+
+    Returns:
+        Đáp án đã làm sạch.
+    """
+    ans = ans.strip().splitlines()[0] if ans.strip() else ""
+    ans = re.sub(r"\s*TERMINATE.*$", "", ans, flags=re.IGNORECASE).strip()
+    for _ in range(2):  # hai vòng để xử lý cả "{42}." lẫn "'{42}'."
+        ans = ans.strip("*`'\"‘’ ").strip()
+        if ans.endswith(".") and not ans.endswith(".."):
+            ans = ans[:-1].strip()
+        if (ans.startswith("{") and ans.endswith("}")) or (ans.startswith("<") and ans.endswith(">")):
+            ans = ans[1:-1].strip()
+    return ans
+
+
+def extract_final_answer(text: str | None) -> str | None:
+    """Tách đáp án cuối từ phản hồi.
+
+    Args:
+        text: Phản hồi của MLLM.
+
+    Returns:
+        Đáp án (chuỗi) hoặc None nếu không thấy.
+    """
+    body = strip_code_blocks(text or "")
+    for pattern in _ANSWER_PATTERNS:
+        for match in reversed(pattern.findall(body)):
+            ans = _clean(match)
+            if ans and not _PLACEHOLDER_RE.match(ans):
+                return ans
+    return None
+
+
+def detect_fallback(text: str | None) -> str | None:
+    """Phát hiện yêu cầu FALLBACK của agent.
+
+    Args:
+        text: Phản hồi.
+
+    Returns:
+        Lý do fallback (chuỗi, có thể rỗng) hoặc None nếu không có.
+    """
+    m = _FALLBACK_RE.search(strip_code_blocks(text or ""))
+    if not m:
+        return None
+    reason = m.group(1).strip().splitlines()[0] if m.group(1).strip() else ""
+    return "" if _PLACEHOLDER_RE.match(reason) or "<" in reason[:2] else reason
+
+
+def has_terminate(text: str | None) -> bool:
+    """Phản hồi có chứa TERMINATE (ngoài khối code) không.
+
+    Args:
+        text: Phản hồi.
+
+    Returns:
+        True nếu có.
+    """
+    return bool(re.search(r"\bTERMINATE\b", strip_code_blocks(text or "")))
+
+
+def extract_thought(text: str | None) -> str:
+    """Tách phần THOUGHT/Thought đầu tiên của phản hồi.
+
+    Args:
+        text: Phản hồi.
+
+    Returns:
+        Nội dung suy nghĩ (hoặc phần văn bản trước khối code nếu không có nhãn).
+    """
+    text = text or ""
+    m = _THOUGHT_RE.search(text)
+    if m:
+        return m.group(1).strip()
+    head = text.split("```", 1)[0]
+    head = re.sub(r"ACTION\s*\d*\s*:?\s*$", "", head.strip(), flags=re.IGNORECASE)
+    return head.strip()
+
+
+def extract_python_code(text: str | None) -> str | None:
+    """Tách khối code Python ĐẦU TIÊN (mỗi bước chỉ thực thi một hành động).
+
+    Hỗ trợ cả trường hợp model quên rào ``` nhưng viết code ngay sau "ACTION i:" (như ví dụ N.1.4
+    của paper ở bước 7): khi đó lấy các dòng sau ACTION tới OBSERVATION/ANSWER.
+
+    Args:
+        text: Phản hồi.
+
+    Returns:
+        Mã nguồn hoặc None.
+    """
+    text = text or ""
+    m = _CODE_BLOCK_RE.search(text)
+    if m:
+        code = m.group(1).strip()
+        return code or None
+    m = re.search(r"(?:ACTION\s*\d*|Action)\s*:\s*\n(.*?)(?=\n\s*(?:OBSERVATION|Observation|ANSWER|Final Answer|THOUGHT|Thought)\b|\Z)", text, re.DOTALL)
+    if m:
+        code = m.group(1).strip().strip("`").strip()
+        if code and re.search(r"[=(]", code):
+            try:
+                ast.parse(code)
+                return code
+            except SyntaxError:
+                return None
+    return None
+
+
+def truncate_after_first_action(text: str | None) -> str:
+    """Cắt phản hồi ngay sau khối code đầu tiên (bỏ OBSERVATION/ANSWER mà model tự bịa).
+
+    Nếu không có khối code thì giữ nguyên.
+
+    Args:
+        text: Phản hồi.
+
+    Returns:
+        Phản hồi đã cắt.
+    """
+    text = text or ""
+    m = _CODE_BLOCK_RE.search(text)
+    if not m:
+        return text
+    return text[: m.end()]
+
+
+def _balanced_json_candidates(text: str) -> list[str]:
+    """Liệt kê các đoạn {...} cân bằng ngoặc trong văn bản.
+
+    Args:
+        text: Văn bản.
+
+    Returns:
+        Danh sách chuỗi ứng viên JSON (theo thứ tự xuất hiện).
+    """
+    out = []
+    depth = 0
+    start = None
+    in_str = False
+    esc = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start is not None:
+                out.append(text[start: i + 1])
+    return out
+
+
+def parse_json_object(text: str | None) -> dict[str, Any] | None:
+    """Phân tích đối tượng JSON từ phản hồi (chịu được ```json```, dấu phẩy thừa, true/false kiểu Python).
+
+    Args:
+        text: Phản hồi.
+
+    Returns:
+        Dict hoặc None nếu không phân tích được.
+    """
+    text = text or ""
+    fenced = re.findall(r"```(?:json)?\s*\n?(.*?)```", text, re.DOTALL)
+    candidates = []
+    for block in fenced + [text]:
+        candidates.extend(_balanced_json_candidates(block))
+    for cand in sorted(candidates, key=len, reverse=True):
+        for attempt in (cand, re.sub(r",\s*([}\]])", r"\1", cand)):
+            try:
+                obj = json.loads(attempt)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                pass
+            try:
+                py = re.sub(r"\btrue\b", "True", re.sub(r"\bfalse\b", "False", re.sub(r"\bnull\b", "None", attempt)))
+                obj = ast.literal_eval(py)
+                if isinstance(obj, dict):
+                    return obj
+            except (ValueError, SyntaxError):
+                pass
+    return None
+
+
+def parse_free_answer(response: str | None, style: str = "cot") -> str:
+    """Tách đáp án từ phản hồi trả lời trực tiếp (baseline, đường direct/fallback của ChartAgent).
+
+    - Có mẫu "ANSWER:" / "Final Answer:" / "My final answer is" -> dùng mẫu đó.
+    - Không có: bỏ khối code, lấy dòng CUỐI (CoT) hoặc dòng ĐẦU (zero-shot / chart-specific)
+      không rỗng, bỏ tiền tố "Answer:" và dấu chấm cuối.
+
+    Args:
+        response: Phản hồi thô.
+        style: "zeroshot" | "cot" | "chart_specific".
+
+    Returns:
+        Đáp án (chuỗi, có thể rỗng).
+    """
+    ans = extract_final_answer(response)
+    if ans is not None:
+        return ans
+    text = strip_code_blocks(response or "").strip()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not re.match(r"^(THOUGHT|ACTION)\s*\d*\s*:?\s*$", ln.strip(), re.I)]
+    if not lines:
+        return ""
+    pick = lines[-1] if style == "cot" else lines[0]
+    pick = re.sub(r"^(the\s+)?(final\s+)?answer\s*(is)?\s*[:：]?\s*", "", pick, flags=re.IGNORECASE)
+    return pick.strip().strip("*`").rstrip(".").strip()

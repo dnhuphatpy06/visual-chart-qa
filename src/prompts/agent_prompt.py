@@ -1,44 +1,249 @@
-"""System Prompt và khai báo công cụ cho vòng lặp ReAct tiếng Việt của ChartAgent."""
+"""Prompt của ChartAgent (Appendix N.1): system prompt (N.1.1), khối user đầu tiên ghép từ
+tool definitions (N.1.2) + ICL (N.1.4) + metadata (N.1.3), và các chuỗi OBSERVATION của vòng ReAct.
 
-SYSTEM_PROMPT_VI = """Bạn là ChartAgent — trợ lý AI đa phương thức chuyên trả lời câu hỏi tiếng Việt về biểu đồ thông qua suy luận thị giác có kiểm chứng.
+Bản EN bám paper; các chỗ KHÁC paper (do môi trường chạy không phải AutoGen + tools.py thật):
+- Tool đã nạp sẵn vào namespace nên bỏ `from tools import *`; ảnh nằm trong biến `chart_image`,
+  metadata nằm trong dict `metadata`.
+- System prompt có thêm phần "[MORE INSTRUCTIONS]" mà paper lược bỏ: quy tắc 1 khối code/lượt,
+  dừng sau ACTION (không tự viết OBSERVATION), tự kiểm chứng ảnh trung gian, dòng `FALLBACK: <lý do>`
+  và định dạng đáp án ngắn.
+- Có thể chèn thêm "CHART TYPE GUIDE" (src/prompts/chart_types.py) — phần bổ sung của đồ án,
+  bật/tắt bằng `agent.include_chart_type_guide`.
+- Ảnh trung gian được đính kèm vào OBSERVATION (visual self-verification); có thể tắt để ablation.
 
-Bạn làm việc trong môi trường Python Jupyter Notebook nơi biến `chart_image` (ảnh PIL gốc) và các công cụ phân tích biểu đồ đã được nạp sẵn.
-
-QUY TẮC LÀM VIỆC:
-1. Ở mỗi lượt, hãy viết ngắn gọn bằng tiếng Việt theo đúng định dạng:
-   THOUGHT: Phân tích trạng thái hiện tại và mục tiêu bước tiếp theo.
-   ACTION:
-   ```python
-   # Mã Python gọi công cụ phù hợp và in kết quả hoặc gọi display(img) để tự kiểm tra ảnh trung gian
-   ```
-2. Khi nhận được OBSERVATION kèm ảnh trực quan trung gian từ công cụ, hãy TỰ KIỂM CHỨNG TRỰC QUAN xem công cụ có khoanh đúng vùng, đúng màu, đúng trục hay không. Nếu sai lệch, hãy điều chỉnh tham số hoặc đổi sang công cụ khác.
-3. Lưu ý câu hỏi đầu vào bằng tiếng Việt nhưng nhãn trên ảnh biểu đồ có thể bằng tiếng Anh hoặc tiếng Việt. Hãy đối chiếu chính xác tên nhãn gốc trên ảnh khi gọi tool OCR hoặc lọc nhãn trục.
-4. Nếu sau nhiều bước thử mà công cụ vẫn trả về kết quả không đáng tin cậy, hãy xuất dòng:
-   FALLBACK: <lý do ngắn gọn>
-5. Khi đã chắc chắn câu trả lời cuối cùng, hãy trả lời bằng tiếng Việt ngắn gọn, rõ ràng (nếu là câu hỏi số học thì ghi rõ giá trị số chính xác) theo đúng định dạng:
-   ANSWER: <câu trả lời cuối cùng bằng tiếng Việt>
-   TERMINATE
+Usage:
+    from src.prompts.agent_prompt import build_agent_user_prompt
+    text = build_agent_user_prompt(lang="en", query="What is ...?", metadata_json="{...}",
+                                   chart_type="bar chart", toolset="chart")
 """
 
-TOOL_DEFINITIONS_SUMMARY = """DANH SÁCH CÔNG CỤ ĐƯỢC NẠP SẴN:
+from __future__ import annotations
 
-[Universal Tools]
-- annotate_legend(image, legend=None) -> (legend_image, labeled_legend, bbox_mapping)
-- get_marker_rgb(image, bbox_mapping, text_of_interest=None, label_of_interest=None, distance_between_text_and_marker=5) -> (R, G, B)
-- clean_chart_image(image, title=None, legend=None) -> cleaned_image
-- segment_and_mark(image, segmentation_model="SAM", min_area=5000, iou_thresh_unique=0.9, iou_thresh_composite=0.98, white_ratio_thresh=0.95, remove_background_color=False) -> (labeled_image, cleaned_masks)
-- axis_localizer(image, axis="y", axis_threshold=0.2, axis_tickers=None) -> (axis_values, axis_pixel_positions)
-- interpolate_pixel_to_value(pixel, axis_values, axis_pixel_positions) -> float
-- arithmetic(a, b, operation="percentage") -> float  # add, subtract, multiply, divide, percentage, ratio
+from src.prompts.chart_types import chart_family, render_chart_type_guide
+from src.prompts.icl_examples import retrieve_icl_example
+from src.prompts.tool_definitions import render_tool_definitions, render_tool_summary
 
-[Chart-specific Tools]
-- compute_segment_area(image, filter_rgb=None, measure="pixels", masks=None, filter_segment=None) -> (vis, area)
-- get_bar(image, rgb_of_interest=None, ticker_label=None, segmentation_model="SAM", bar_orientation="vertical") -> (x, y, w, h)
-- compute_bar_height(image, bar_of_interest, bar_orientation="vertical", axis_threshold=0.15, x_axis_tickers=None, y_axis_tickers=None) -> float
-- get_boxplot(image, masks, rgb_of_interest=None, ticker_label=None, box_labels_of_interest=None, boxplot_orientation="vertical") -> list[bbox]
-- compute_boxplot_entity(image, boxplot_of_interest, boxplot_orientation="vertical", entity_of_interest="median") -> float
-- get_edgepoints(image, masks=None, rgb_of_interest=None, ticker_label=None, mask_labels_of_interest=None, chart_orientation="vertical", lineplot_get_dot=False) -> list[(x, y)]
-- get_radial(image, rgb_of_interest=None, ticker_label=None, segmentation_model="color") -> (x, y, w, h)
-- analyze_radial_geometry(image, contour_of_interest) -> (vis, center_x, center_y, r_outer, r_max)
-- estimate_radial_value(image, center_x, center_y, r_outer, r_max, reference_circle_value=100.0) -> float
+# ---------------------------------------------------------------------------
+# System prompt (N.1.1)
+# ---------------------------------------------------------------------------
+SYSTEM_PROMPT_EN = """You are a helpful multimodal AI assistant for answering questions about chart images, including numeric QA, free-form QA, and multiple-choice QA.
+
+You operate in a Python Jupyter notebook environment and can:
+• Suggest Python code (in executable code blocks) to process images, text, or data.
+• Use variables and states from previous cells.
+• Provide complete code, not partial snippets.
+• The notebook imports Image from the PIL package and display from the IPython.display package. Display all image outputs using display().
+
+Additional instructions:
+• Write exactly ONE ```python``` code block per turn, then STOP. Never write the OBSERVATION yourself: the notebook executes your code and returns the printed output and the displayed images.
+• The chart image is stored in `chart_image` and the extracted chart metadata in the dict `metadata`.
+• Tools display intermediate images (highlighted bars, segments, axis ticks, legend markers). Inspect them to verify that the tool picked the right element before using its numeric output (visual self-verification). If it did not, adjust the parameters or use another tool.
+• Give the final answer as a single number, word or short phrase, without units unless the question asks for them.
+
+Execution Instructions:
+• Execute one tool at a time and wait for results.
+• If an error occurs, fix it and re-run.
+• If unsure about output, try different parameters or tools.
+• If, after several attempts, the tool-based results remain unreliable, output a line: FALLBACK: <short reason>
+
+For each turn, you should first do a "THOUGHT", based on the chart images and textual question you see.
+If you think you get the answer to the initial user request, you can reply with: ANSWER: <your answer> and end with TERMINATE.
 """
+
+SYSTEM_PROMPT_VI = """Bạn là trợ lý AI đa phương thức hữu ích, chuyên trả lời câu hỏi về ảnh biểu đồ (câu hỏi số, câu hỏi tự do và trắc nghiệm).
+
+Bạn làm việc trong môi trường Python Jupyter notebook và có thể:
+• Đề xuất mã Python (trong khối code thực thi được) để xử lý ảnh, văn bản hoặc dữ liệu.
+• Dùng biến và trạng thái từ các ô trước.
+• Viết mã hoàn chỉnh, không viết đoạn dở dang.
+• Notebook đã import Image từ PIL và display từ IPython.display. Hiển thị mọi ảnh bằng display().
+
+Hướng dẫn bổ sung:
+• Mỗi lượt viết đúng MỘT khối ```python``` rồi DỪNG. Không tự viết OBSERVATION: notebook sẽ chạy mã và trả về kết quả in ra cùng các ảnh được hiển thị.
+• Ảnh biểu đồ nằm trong biến `chart_image`, metadata nằm trong dict `metadata`.
+• Câu hỏi có thể bằng tiếng Việt nhưng chữ trên biểu đồ có thể bằng tiếng Anh: khi gọi tool hãy dùng ĐÚNG chữ hiển thị trên ảnh (nhãn trục, chú giải).
+• Các tool hiển thị ảnh trung gian (cột/đoạn được tô, mốc trục, ký hiệu chú giải). Hãy quan sát để kiểm chứng tool đã chọn đúng phần tử trước khi dùng kết quả số (tự kiểm chứng trực quan). Nếu sai, đổi tham số hoặc dùng tool khác.
+• Đáp án cuối là một con số, một từ hoặc cụm từ ngắn, không kèm đơn vị trừ khi câu hỏi yêu cầu.
+
+Hướng dẫn thực thi:
+• Thực thi từng tool một và chờ kết quả.
+• Nếu lỗi, sửa và chạy lại.
+• Nếu không chắc kết quả, thử tham số hoặc tool khác.
+• Nếu sau nhiều lần thử kết quả tool vẫn không đáng tin cậy, xuất dòng: FALLBACK: <lý do ngắn>
+
+Mỗi lượt, hãy viết "THOUGHT" trước, dựa trên ảnh biểu đồ và câu hỏi.
+Khi đã có đáp án cho yêu cầu ban đầu, trả lời: ANSWER: <đáp án> và kết thúc bằng TERMINATE.
+"""
+
+# ---------------------------------------------------------------------------
+# Khối user đầu tiên (N.1)
+# ---------------------------------------------------------------------------
+_INSTRUCTION_EN = """Instruction:
+To support your analysis, several Python-based tools are available in tools.py and will be pre-imported for you.
+• Bounding boxes follow the format [x, y, w, h], where x and y denote the horizontal and vertical coordinates of the upper-left corner, and w and h represent the width and height of the box.
+• Use the provided tools for precise numeric analysis by extracting properties such as area, height, and other quantitative attributes of chart components.
+• Execute one tool at a time, and wait for its output before proceeding. If the output seems uncertain, you may re-run the tool with adjusted parameters or switch to a different tool.
+Below are the tools defined in tools.py:"""
+
+_INSTRUCTION_VI = """Hướng dẫn:
+Để hỗ trợ phân tích, một số công cụ Python có sẵn trong tools.py và đã được import sẵn.
+• Hộp bao theo định dạng [x, y, w, h], trong đó x, y là tọa độ góc trên-trái, w và h là chiều rộng và chiều cao.
+• Dùng các công cụ để phân tích số chính xác bằng cách trích xuất diện tích, chiều cao và các thuộc tính định lượng khác của thành phần biểu đồ.
+• Thực thi từng công cụ một và chờ kết quả. Nếu kết quả không chắc chắn, chạy lại với tham số khác hoặc đổi công cụ.
+Dưới đây là các công cụ trong tools.py:"""
+
+_ICL_INTRO_EN = "Below are examples demonstrating how to use the tools to address user requests. You may refer to them for guidance."
+_ICL_INTRO_VI = "Dưới đây là ví dụ minh họa cách dùng công cụ để giải quyết yêu cầu. Bạn có thể tham khảo."
+
+_GOAL_EN = """GOAL:
+Using the tools above, reason about how to solve # USER REQUEST # and generate step-by-step actions (each action is a Python Jupyter notebook code block) to solve the request.
+• You may need to use the tools above to process chart images and numerical values, and to make decisions based on the visual and numerical outputs of previous code blocks.
+• The Jupyter notebook has already executed the following code to import the necessary packages (all tools above are already in scope; the chart image is stored in `chart_image` and the chart metadata in `metadata`):
+```python
+from PIL import Image
+from IPython.display import display
+```
+• The generated actions should fully resolve the user request # USER REQUEST #. Assume the request is reasonable and solvable; do your best to solve it.
+• If you believe you have the answer, output ANSWER: <your answer> and end with TERMINATE."""
+
+_GOAL_VI = """MỤC TIÊU:
+Dùng các công cụ trên, suy luận cách giải # USER REQUEST # và sinh từng hành động (mỗi hành động là một khối code Jupyter) để giải quyết yêu cầu.
+• Có thể cần dùng công cụ để xử lý ảnh biểu đồ và giá trị số, rồi quyết định dựa trên kết quả trực quan và số của các khối code trước.
+• Notebook đã chạy sẵn đoạn code sau (mọi công cụ đã sẵn trong phạm vi; ảnh biểu đồ nằm trong `chart_image`, metadata trong `metadata`):
+```python
+from PIL import Image
+from IPython.display import display
+```
+• Các hành động phải giải quyết trọn vẹn # USER REQUEST #. Giả định yêu cầu hợp lý và giải được; hãy cố gắng hết sức.
+• Khi đã có đáp án, xuất ANSWER: <đáp án> và kết thúc bằng TERMINATE."""
+
+_CONTINUED_EN = """Instruction (continued):
+Now please generate only THOUGHT 0, and ACTION 0 in RESULT.
+If no action needed, also reply with ANSWER: <your answer> and ends with TERMINATE in the RESULT.
+# RESULT #:"""
+
+_CONTINUED_VI = """Hướng dẫn (tiếp):
+Bây giờ chỉ sinh THOUGHT 0 và ACTION 0 trong RESULT.
+Nếu không cần hành động, trả lời ANSWER: <đáp án> và kết thúc bằng TERMINATE trong RESULT.
+# RESULT #:"""
+
+# ---------------------------------------------------------------------------
+# OBSERVATION sau mỗi bước
+# ---------------------------------------------------------------------------
+OBS_SUCCESS_EN = (
+    "OBSERVATION: Execution success. The output is as follows:\n{stdout}\n{image_note}"
+    "Please generate the next THOUGHT and ACTION. If you can get the answer, please also reply with "
+    "ANSWER: <your answer> and end with TERMINATE."
+)
+OBS_SUCCESS_VI = (
+    "OBSERVATION: Thực thi thành công. Kết quả như sau:\n{stdout}\n{image_note}"
+    "Hãy sinh THOUGHT và ACTION tiếp theo. Nếu đã có đáp án, trả lời ANSWER: <đáp án> và kết thúc bằng TERMINATE."
+)
+OBS_NO_STDOUT_EN = "(no printed output)"
+OBS_NO_STDOUT_VI = "(không có kết quả in ra)"
+OBS_IMAGE_NOTE_EN = "{n} intermediate image(s) produced by this step are attached: verify them visually before continuing.\n"
+OBS_IMAGE_NOTE_VI = "Đính kèm {n} ảnh trung gian của bước này: hãy kiểm chứng trực quan trước khi đi tiếp.\n"
+OBS_IMAGE_HIDDEN_EN = "{n} intermediate image(s) were produced (not shown).\n"
+OBS_IMAGE_HIDDEN_VI = "Bước này tạo {n} ảnh trung gian (không hiển thị).\n"
+OBS_ERROR_EN = (
+    "OBSERVATION: Execution failed. The error is as follows:\n{error}\n"
+    "Please fix the code or switch to a different tool, then generate the next THOUGHT and ACTION."
+)
+OBS_ERROR_VI = (
+    "OBSERVATION: Thực thi lỗi. Lỗi như sau:\n{error}\n"
+    "Hãy sửa mã hoặc đổi công cụ, rồi sinh THOUGHT và ACTION tiếp theo."
+)
+OBS_NO_CODE_EN = (
+    "OBSERVATION: No ```python``` code block was found. Please write ONE code block that calls a tool, "
+    "or finish with ANSWER: <your answer> and end with TERMINATE (or FALLBACK: <reason>)."
+)
+OBS_NO_CODE_VI = (
+    "OBSERVATION: Không tìm thấy khối mã ```python```. Hãy viết MỘT khối code gọi công cụ, "
+    "hoặc kết thúc bằng ANSWER: <đáp án> và TERMINATE (hoặc FALLBACK: <lý do>)."
+)
+FORCE_ANSWER_EN = (
+    "The maximum number of steps has been reached. Based on all observations so far, reply now with "
+    "ANSWER: <your answer> and TERMINATE, or FALLBACK: <reason> if the tool results are unreliable."
+)
+FORCE_ANSWER_VI = (
+    "Đã hết số bước cho phép. Dựa trên mọi quan sát đến giờ, hãy trả lời ngay ANSWER: <đáp án> và TERMINATE, "
+    "hoặc FALLBACK: <lý do> nếu kết quả tool không đáng tin cậy."
+)
+
+
+def build_agent_user_prompt(
+    lang: str,
+    query: str,
+    metadata_json: str,
+    chart_type: str | None = None,
+    toolset: str = "chart",
+    tool_definitions: str = "full",
+    use_icl: bool = True,
+    include_chart_type_guide: bool = True,
+) -> str:
+    """Ghép tin nhắn user đầu tiên của vòng ChartAgent theo cấu trúc N.1.
+
+    Thứ tự: Instruction -> Tool definitions -> (ICL intro + ICL + guidelines) -> GOAL ->
+    (Chart type guide) -> metadata -> Input -> Instruction (continued).
+
+    Args:
+        lang: "en" | "vi".
+        query: Câu hỏi.
+        metadata_json: Metadata đã trích (chuỗi JSON).
+        chart_type: Loại biểu đồ (để chọn ICL/tool liên quan/guide).
+        toolset: "chart" | "chart+basic".
+        tool_definitions: "full" | "relevant" | "summary".
+        use_icl: Có chèn ví dụ ICL theo loại biểu đồ không.
+        include_chart_type_guide: Có chèn hướng dẫn theo loại biểu đồ không.
+
+    Returns:
+        Prompt hoàn chỉnh.
+    """
+    vi = lang == "vi"
+    if tool_definitions == "summary":
+        tools_text = render_tool_summary(lang, toolset)
+    else:
+        tools_text = render_tool_definitions(lang, toolset, chart_family(chart_type), mode=tool_definitions)
+    parts = [_INSTRUCTION_VI if vi else _INSTRUCTION_EN, tools_text]
+    icl = retrieve_icl_example(chart_type, lang) if use_icl else ""
+    if icl:
+        parts += [_ICL_INTRO_VI if vi else _ICL_INTRO_EN, icl]
+    parts.append(_GOAL_VI if vi else _GOAL_EN)
+    if include_chart_type_guide:
+        guide = render_chart_type_guide(chart_type, lang)
+        if guide:
+            parts.append(guide)
+    parts += [
+        ("Metadata của biểu đồ:\n" if vi else "Here is the chart metadata:\n") + metadata_json,
+        f"Input:\n<chart image> # USER IMAGE #: stored in chart_image (attached)\n<question> # USER REQUEST #: {query}",
+        _CONTINUED_VI if vi else _CONTINUED_EN,
+    ]
+    return "\n\n".join(p for p in parts if p)
+
+
+def build_observation(lang: str, stdout: str, n_images: int, error: str | None, images_attached: bool = True) -> str:
+    """Dựng chuỗi OBSERVATION sau khi thực thi một ACTION.
+
+    Args:
+        lang: "en" | "vi".
+        stdout: Kết quả in ra (đã cắt bớt).
+        n_images: Số ảnh trung gian của bước.
+        error: Thông báo lỗi (None nếu thành công).
+        images_attached: Ảnh có được gửi kèm không (False khi tắt visual self-verification).
+
+    Returns:
+        Chuỗi OBSERVATION.
+    """
+    vi = lang == "vi"
+    if error:
+        obs = (OBS_ERROR_VI if vi else OBS_ERROR_EN).format(error=error)
+        if stdout.strip():
+            obs = obs.replace("\n", f"\n{stdout.strip()}\n", 1)
+        return obs
+    if n_images:
+        tmpl = (OBS_IMAGE_NOTE_VI if vi else OBS_IMAGE_NOTE_EN) if images_attached else (OBS_IMAGE_HIDDEN_VI if vi else OBS_IMAGE_HIDDEN_EN)
+        note = tmpl.format(n=n_images)
+    else:
+        note = ""
+    out = stdout.strip() or (OBS_NO_STDOUT_VI if vi else OBS_NO_STDOUT_EN)
+    return (OBS_SUCCESS_VI if vi else OBS_SUCCESS_EN).format(stdout=out, image_note=note)

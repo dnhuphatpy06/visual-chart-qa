@@ -1,0 +1,100 @@
+"""Kiểm tra luồng ChartAgent / ReAct / baseline / runner bằng MLLM giả (ScriptedMLLM).
+
+Chỉ dùng tool thuần Python (arithmetic, crop, zoom): KHÔNG gọi OCR/SAM hay model nào.
+
+Usage:
+    python -m pytest tests/test_agent_offline.py -q
+    python tests/run_tests.py
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+
+from PIL import Image
+
+from src.agent import ChartAgent, ChartAgentConfig, ReActAgent
+from src.baselines import DirectBaseline
+from src.data.chartqa_vn import ChartQASample
+from tests.fakes import ScriptedMLLM
+
+IMG = Image.new("RGB", (300, 200), "white")
+META_UNANNOTATED = '```json\n{"chart_type": "stacked bar chart", "legend": ["A", "B"], "annotation_type": "unannotated"}\n```'
+
+
+def test_agent_loop_with_error_recovery() -> None:
+    """Vòng agent: bước 1 chạy tool, bước 2 lỗi code (tự sửa), bước 3 trả lời; câu trả lời bịa sau ACTION bị bỏ."""
+    mllm = ScriptedMLLM([
+        META_UNANNOTATED,
+        '{"question_type": "numeric"}',
+        'THOUGHT 0: compute.\nACTION 0:\n```python\nprint(arithmetic(30, 120, "percentage"))\n```\nOBSERVATION: 99\nANSWER: 99 TERMINATE',
+        "THOUGHT 1: bad\nACTION 1:\n```python\ny = undefined_var + 1\n```",
+        "THOUGHT 2: done.\nANSWER: 25.0\nTERMINATE",
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        out = ChartAgent(mllm, config=ChartAgentConfig(lang="en", max_steps=5)).run(IMG, "What % is A?", sample_id="t1", artifacts_dir=tmp)
+    assert out.answer == "25.0" and out.route == "agent_loop"
+    steps = out.trace["steps"]
+    # OBSERVATION/ANSWER bịa sau ACTION đã bị cắt (bởi stop sequence hoặc truncate_after_first_action)
+    assert steps[0]["stdout"].strip() == "25.0" and "ANSWER" not in steps[0]["reply_used"]
+    assert steps[1]["event"] == "exec_error" and "undefined_var" in steps[1]["error"]
+    names = [s["name"] for s in out.trace["stages"]]
+    assert {"metadata", "question_type", "routing", "icl"} <= set(names)
+
+
+def test_fallback_and_direct_routes() -> None:
+    """FALLBACK -> trả lời bằng MLLM gốc; biểu đồ có in số -> định tuyến trả lời trực tiếp."""
+    mllm = ScriptedMLLM(['{"chart_type": "pie chart", "annotation_type": "unannotated"}', '{"question_type": "numeric"}',
+                         "THOUGHT 0: unreliable.\nFALLBACK: cannot find slice", "Step... My final answer is 40%"])
+    out = ChartAgent(mllm, config=ChartAgentConfig(question_classifier="llm")).run(IMG, "What % is PC?", sample_id="t2")
+    assert out.route == "fallback_mllm" and out.answer == "40%" and out.fallback_reason
+    mllm = ScriptedMLLM(['{"chart_type": "bar chart", "annotation_type": "annotated"}', "My final answer is 12"])
+    out = ChartAgent(mllm, config=ChartAgentConfig(question_classifier="rule")).run(IMG, "What is the value of A?", sample_id="t3")
+    assert out.route == "direct_mllm" and out.answer == "12" and out.routing_reason == "annotated_chart"
+
+
+def test_react_ablations() -> None:
+    """E4 (không tool) chạy Python thuần; E5 (crop/zoom) gửi ảnh display() lại cho model."""
+    mllm = ScriptedMLLM(["Thought: 30-12\nAction:\n```python\nprint(30-12)\n```", "Thought: ok\nFinal Answer: 18"])
+    out = ReActAgent(mllm, toolset="none").run(IMG, "Diff?", sample_id="t4")
+    assert out.answer == "18" and out.trace["steps"][0]["stdout"].strip() == "18"
+    mllm = ScriptedMLLM(["Thought: zoom\nAction:\n```python\nz = zoom(chart_image, 2, (0, 0, 100, 100))\ndisplay(z)\n```",
+                         "Final Answer: 7"])
+    out = ReActAgent(mllm, toolset="basic").run(IMG, "Q?", sample_id="t5")
+    assert out.answer == "7" and out.trace["steps"][0]["n_images_sent"] == 1
+    assert len(mllm.calls[1][-1].images) == 1
+
+
+def test_baselines() -> None:
+    """Baseline zero-shot / CoT / chart-specific parse đúng đáp án."""
+    for style, reply, expected in [("zeroshot", "Answer: 2016.", "2016"), ("cot", "Step 1...\nMy final answer is {42}.", "42"),
+                                   ("chart_specific", " 3.5 ", "3.5")]:
+        out = DirectBaseline(ScriptedMLLM([reply]), style=style).run(IMG, "Q?", sample_id="b")
+        assert out.answer == expected, (style, out.answer)
+
+
+def test_runner_writes_all_outputs() -> None:
+    """Runner ghi predictions, trace, eval, summary, report.html và hỗ trợ resume."""
+    import src.experiments.runner as runner
+
+    with tempfile.TemporaryDirectory() as tmp:
+        img_path = Path(tmp) / "c.png"
+        IMG.save(img_path)
+        samples = [ChartQASample(sample_id=f"s{i}", image_path=str(img_path), query="Q?", label="12", source="bar_chart")
+                   for i in range(2)]
+        original = runner.get_mllm
+        runner.get_mllm = lambda key, cfg, **kw: ScriptedMLLM(["My final answer is 12"] * 4)
+        try:
+            out_dir = runner.run_experiment("E2_cot", samples, out_root=tmp, model="fake", demo_samples=0)
+            again = runner.run_experiment("E2_cot", samples, out_root=tmp, model="fake", demo_samples=0)
+        finally:
+            runner.get_mllm = original
+        assert again == out_dir
+        for name in ("predictions.jsonl", "eval.json", "summary.md", "report.html", "run_config.json", "traces/s0.json"):
+            assert (out_dir / name).exists(), name
+        lines = (out_dir / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 2, "resume không được chạy lại mẫu đã xong"
+        ev = json.loads((out_dir / "eval.json").read_text(encoding="utf-8"))
+        assert ev["overall_accuracy"] == 100.0

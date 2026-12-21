@@ -1,86 +1,50 @@
-"""Chạy hệ thống ChartAgent tiếng Việt (Smart Routing + ReAct + Tools + Fallback) trên manifest JSON."""
+"""Chạy ChartAgent đầy đủ (E6) hoặc một biến thể ablation (E7a–E7f) trên manifest JSON.
+
+Lối tắt cho `scripts/run_experiment.py`; logic nằm trong `src/experiments/runner.py`
+(orchestrator → smart routing → ReAct + 16 tool → fallback; trace đầy đủ từng bước).
+
+CHỈ chạy trên máy có GPU (Kaggle 2×T4: MLLM ở cuda:0, SAM + OCR ở cuda:1).
+
+Usage:
+    python scripts/run_chartagent.py --manifest data/splits/chartx_smoke_18.json --limit 5
+    python scripts/run_chartagent.py --manifest m.json --no-routing              # = E7a_no_routing
+    python scripts/run_chartagent.py --manifest m.json --ablation E7b_no_icl
+    python scripts/run_chartagent.py --manifest m.json --max-steps 8 --model gemini_2_5_flash
+"""
 
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
-from PIL import Image
-from tqdm import tqdm
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.agent import ChartAgent
-from src.config import load_project_config, resolve_path
-from src.mllm import build_mllm
-from src.tools import configure_vision_models
+from src.experiments import run_experiment
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Chạy ChartAgent tiếng Việt trên manifest JSON.")
-    parser.add_argument("--manifest", required=True, help="Đường dẫn file manifest JSON.")
-    parser.add_argument("--model", default="", help="Ghi đè preset Base MLLM trong configs/models.yaml.")
-    parser.add_argument("--no-routing", action="store_true", help="Tắt Smart Routing để ép chạy ReAct mọi mẫu.")
-    parser.add_argument("--limit", type=int, default=0, help="Giới hạn số mẫu chạy thử (0 = chạy hết).")
-    parser.add_argument("--output", default="", help="File JSONL lưu dự đoán và trajectory.")
-    args = parser.parse_args()
+    """Điểm vào dòng lệnh."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    p = argparse.ArgumentParser(description="Chạy ChartAgent trên manifest JSON.")
+    p.add_argument("--manifest", required=True, help="File manifest JSON.")
+    p.add_argument("--model", default="", help="Ghi đè preset MLLM.")
+    p.add_argument("--no-routing", action="store_true", help="Tắt Smart Routing (= E7a_no_routing).")
+    p.add_argument("--ablation", default="", help="Tên thí nghiệm ablation E7* (ghi đè --no-routing).")
+    p.add_argument("--max-steps", type=int, default=0, help="Ghi đè agent.max_steps.")
+    p.add_argument("--lang", choices=["", "en", "vi", "auto"], default="", help="Ngôn ngữ prompt.")
+    p.add_argument("--limit", type=int, default=0, help="Chỉ chạy N mẫu đầu (0 = tất cả).")
+    p.add_argument("--out-root", default="outputs", help="Thư mục gốc kết quả.")
+    p.add_argument("--no-resume", action="store_true", help="Chạy lại từ đầu.")
+    p.add_argument("--demo", type=int, default=1, help="Số mẫu đầu in chi tiết từng bước ReAct.")
+    args = p.parse_args()
 
-    cfg = load_project_config()
-    agent_cfg = cfg["agent"]
-    tools_cfg = cfg["tools"]
-
-    configure_vision_models(
-        device=tools_cfg["device"],
-        sam_checkpoint=resolve_path(cfg["paths"]["sam_checkpoint"]),
-        sam_model_type=tools_cfg["sam_model_type"],
-        tesseract_lang=tools_cfg["tesseract_lang"],
-        easyocr_langs=tools_cfg["easyocr_langs"],
-    )
-
-    model_key = args.model or agent_cfg["reasoning_model"]
-    reasoning_mllm = build_mllm(model_key, cfg)
-    orch_key = args.model or agent_cfg["orchestrator_model"]
-    orchestrator_mllm = reasoning_mllm if orch_key == model_key else build_mllm(orch_key, cfg)
-
-    agent = ChartAgent(
-        reasoning_mllm=reasoning_mllm,
-        orchestrator_mllm=orchestrator_mllm,
-        max_steps=agent_cfg["max_steps"],
-        enable_smart_routing=not args.no_routing and agent_cfg["enable_smart_routing"],
-        enable_fallback=agent_cfg["enable_fallback"],
-        use_few_shot_icl=agent_cfg["use_few_shot_icl"],
-    )
-
-    samples = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-    if args.limit > 0:
-        samples = samples[: args.limit]
-
-    out_path = (
-        Path(args.output)
-        if args.output
-        else resolve_path(cfg["project"]["output_dir"]) / f"chartagent_{model_key}.jsonl"
-    )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with open(out_path, "w", encoding="utf-8") as fout:
-        for item in tqdm(samples, desc=f"ChartAgent[{model_key}]"):
-            img = Image.open(item["image_path"]).convert("RGB")
-            res = agent.run(chart_image=img, query=item["query"])
-            record = {
-                **item,
-                "model": model_key,
-                "route": res.route,
-                "steps": res.steps,
-                "latency_sec": res.latency_sec,
-                "prediction": res.answer,
-                "metadata": res.metadata,
-                "trajectory": res.trajectory,
-            }
-            fout.write(json.dumps(record, ensure_ascii=False) + "\n")
-
-    print(f"Đã lưu kết quả ChartAgent tại: {out_path}")
+    experiment = args.ablation or ("E7a_no_routing" if args.no_routing else "E6_chartagent")
+    overrides = {"agent": {"max_steps": args.max_steps}} if args.max_steps else None
+    out = run_experiment(experiment, args.manifest, out_root=args.out_root, model=args.model or None, lang=args.lang or None,
+                         limit=args.limit or None, resume=not args.no_resume, overrides=overrides, demo_samples=args.demo)
+    print(f"Xong. Kết quả: {out}")
 
 
 if __name__ == "__main__":

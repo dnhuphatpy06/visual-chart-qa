@@ -1,4 +1,10 @@
-"""Quét bộ ChartQA tiếng Việt, thống kê nhiễu dịch máy và xuất manifest val/test cố định seed."""
+"""Quét bộ ChartQA tiếng Việt, thống kê nhiễu dịch máy và xuất manifest val/test cố định seed.
+
+Cần thư mục archive/ (xem data/README.md).
+
+Usage:
+    python scripts/prepare_vn_splits.py --val-size 100 --test-size 500
+"""
 
 from __future__ import annotations
 
@@ -14,6 +20,7 @@ from src.data import load_chartqa_vn_split, save_manifest, stratified_sample
 
 
 def main() -> None:
+    """Điểm vào: đọc ChartQA-VN, lọc nhiễu, chia val/test và ghi manifest."""
     parser = argparse.ArgumentParser(description="Tạo tập manifest val/test cho ChartQA tiếng Việt.")
     parser.add_argument("--val-size", type=int, default=100, help="Số mẫu cho tập phát triển val_dev.")
     parser.add_argument("--test-size", type=int, default=300, help="Số mẫu cho tập test đại diện.")

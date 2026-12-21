@@ -1,9 +1,15 @@
-# Cau hinh chung cho du an Visual Chart QA (ChartAgent phien ban tieng Viet)
+# Cấu hình chung cho dự án Visual Chart QA (tái cài đặt ChartAgent, ACL 2026).
+# File này được gộp với configs/models.yaml (preset MLLM) và configs/experiments.yaml
+# (định nghĩa thí nghiệm E1–E7) bởi src/config.py:load_project_config.
+# Mọi khóa ở đây có thể bị ghi đè theo từng thí nghiệm (khóa `overrides` trong experiments.yaml)
+# hoặc từ notebook (tham số `overrides` của run_experiment).
 
 project:
   name: visual-chart-qa
   seed: 42
-  language: vi
+  # Ngôn ngữ prompt mặc định: "en" (ChartX, bám Appendix N) | "vi" (dữ liệu tiếng Việt) | "auto"
+  # ("auto" = đoán theo câu hỏi của manifest, xem src/data/dataset_layout.py:detect_language).
+  language: en
   output_dir: outputs
 
 paths:
@@ -11,40 +17,83 @@ paths:
   chartqa_images_root: archive/ChartQA-Dataset/ChartQA-Dataset
   chartqa_vn_root: archive/ChartQA-VietnameseTranslate/ChartQA-VietnameseTranslate
   sharegpt_vn_json: archive/ChartQA-5CD-AIViet-ShareGPT-4o-Text-VQA.json
+  # ChartX (benchmark chính, tiếng Anh; tải bằng scripts/download_benchmarks.py --only chartx).
+  # Trên Kaggle hai đường dẫn này được dò tự động trong /kaggle/input (src/data/dataset_layout.py).
+  chartx_annotation: data/ChartX/ChartX_annotation_test.json
+  chartx_images_root: data/ChartX/ChartX_png
   splits_dir: data/splits
   sam_checkpoint: weights/sam_vit_h_4b8939.pth
 
 agent:
-  # Model mac dinh (xem chi tiet preset trong configs/models.yaml)
-  orchestrator_model: gemini_2_5_flash
-  reasoning_model: gemini_2_5_flash
-  max_steps: 15
+  # Model mặc định (preset trong configs/models.yaml). Trên Kaggle dùng model local
+  # để không tốn API; đổi sang gemini_2_5_flash / gpt_4o nếu có key.
+  orchestrator_model: qwen25_vl_7b_local
+  reasoning_model: qwen25_vl_7b_local
+  # Paper dùng tối đa 15 vòng; với model 7B trên T4, 10 vòng là đủ và tiết kiệm thời gian.
+  max_steps: 10
   temperature: 0.0
-  enable_smart_routing: true
-  enable_visual_self_verification: true
-  enable_fallback: true
-  use_few_shot_icl: true
+  # --- Các thành phần của ChartAgent (bật/tắt để ablation E7) ---
+  enable_smart_routing: true          # tắt = mọi câu hỏi đều vào vòng ReAct
+  enable_visual_self_verification: true  # tắt = không đưa ảnh trung gian của tool lại cho MLLM
+  enable_fallback: true               # tắt = không quay về MLLM gốc khi tool thất bại / hết vòng
+  use_few_shot_icl: true              # tắt = không chèn ví dụ ICL theo loại biểu đồ
+  # Phân loại câu hỏi numeric/qualitative: "llm" (paper) hoặc "rule" (luật từ khóa, nhanh, không tốn lượt gọi)
+  question_classifier: llm
+  # Định nghĩa tool đưa vào prompt: "full" (toàn bộ N.1.2) hoặc "relevant" (chỉ tool hợp loại biểu đồ + universal)
+  tool_definitions: full
+  include_chart_type_guide: true      # chèn mô tả loại biểu đồ (src/prompts/chart_types.py) vào prompt
+  include_basic_tools: false          # thêm crop/zoom vào ChartAgent (không có trong paper)
+  # --- Quản lý ngữ cảnh ảnh (T4 16GB không chứa nổi quá nhiều ảnh) ---
+  max_images_in_context: 3            # số ảnh trung gian gần nhất giữ lại trong lịch sử hội thoại
+  max_images_per_step: 2              # số ảnh trung gian tối đa lấy từ 1 bước
+  intermediate_image_max_side: 896    # cạnh dài tối đa ảnh trung gian khi gửi cho MLLM
+  tool_image_max_side: 2000           # ảnh gốc lớn hơn sẽ được thu nhỏ trước khi đưa vào tool
+  max_new_tokens_per_step: 768
+  stop_sequences: ["OBSERVATION:", "\nObservation:"]
+  exec_timeout_sec: 180               # giới hạn thời gian 1 khối code (chỉ áp dụng trên Linux)
+  max_stdout_chars: 2500
+  # Khi hết max_steps: "fallback" (gọi MLLM trả lời trực tiếp) | "force_answer" (yêu cầu agent chốt đáp án)
+  on_max_steps: fallback
   save_intermediate_images: true
 
 tools:
-  # Tren Kaggle 2xT4: dat cuda:0 cho open-source MLLM, cuda:1 cho SAM + EasyOCR
-  # Tren 1 GPU hoac khi dung API MLLM: dat cuda:0 (tu dong lui ve cpu neu khong co GPU)
+  # Trên Kaggle 2xT4: cuda:0 cho MLLM, cuda:1 cho SAM + EasyOCR (environment.assign_devices tự đặt).
+  # Trên 1 GPU hoặc khi dùng API MLLM: cuda:0 (tự lùi về cpu nếu không có GPU).
   device: cuda:0
+  segmentation_backend: sam           # "sam" | "color" (phân đoạn theo màu, không cần trọng số)
   sam_model_type: vit_h
+  sam_points_per_side: 32
+  sam_max_side: 1024                  # ảnh được thu nhỏ về cạnh này trước khi chạy SAM
   sam_min_area: 5000
   sam_iou_thresh_unique: 0.90
   sam_iou_thresh_composite: 0.98
   sam_white_ratio_thresh: 0.95
   ocr_primary: tesseract
   ocr_fallback: easyocr
-  # Ho tro ca tieng Viet va tieng Anh vi bieu do goc co nhan tieng Anh
-  tesseract_lang: vie+eng
-  easyocr_langs: ["vi", "en"]
+  # Ngôn ngữ OCR theo ngôn ngữ dữ liệu: "en" dùng tesseract_lang/easyocr_langs,
+  # "vi" dùng *_vi (cần gói tesseract-ocr-vie, notebook tự cài trên Kaggle).
+  tesseract_lang: eng
+  tesseract_lang_vi: vie+eng
+  easyocr_langs: ["en"]
+  easyocr_langs_vi: ["vi", "en"]
+  ocr_min_side: 900                   # ảnh nhỏ hơn được phóng to trước khi OCR
+  tesseract_psm: 11
+  cache_size: 64                      # số kết quả OCR/SAM giữ trong bộ nhớ đệm
   axis_threshold: 0.20
+  auto_display_tool_visuals: true     # tool tự phát ảnh kiểm chứng (visual self-verification)
 
 evaluation:
   relative_tolerance: 0.05
   multi_tolerances: [0.001, 0.01, 0.03, 0.05, 0.10, 0.15]
+  # Chuẩn hóa bằng LLM theo N.3.1 (cần một MLLM/LLM; mặc định tắt, notebook 08 có thể bật)
   use_llm_normalizer: false
-  normalizer_model: gemini_2_5_flash
+  normalizer_model: qwen25_vl_7b_local
   enable_vi_en_label_mapping: true
+  bootstrap_samples: 1000
+
+runtime:
+  # Kaggle giới hạn 12h/phiên: runner dừng sớm, ghi kết quả dở dang để chạy tiếp (--resume)
+  max_runtime_hours: 11.0
+  # Số mẫu có trace chi tiết được nhúng vào report.html (toàn bộ trace vẫn lưu JSON)
+  report_max_samples: 60
+  verbose: true
