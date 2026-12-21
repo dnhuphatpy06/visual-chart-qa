@@ -295,10 +295,14 @@ class LocalHFVLMClient(BaseMLLM):
 
             self._processor = AutoProcessor.from_pretrained(self.model_name)
             self._model = LlavaForConditionalGeneration.from_pretrained(self.model_name, **kwargs).eval()
+            vcfg = getattr(self._model.config, "vision_config", None)
             if getattr(self._processor, "patch_size", None) is None:
-                self._processor.patch_size = getattr(
-                    getattr(self._model.config, "vision_config", None), "patch_size", 14
-                )
+                ps = getattr(vcfg, "patch_size", 14)
+                depths = getattr(vcfg, "depths", None)
+                if depths:
+                    # Donut-Swin / Swin (ChartInstruct): mỗi stage sau giảm 2x độ phân giải -> stride = patch_size * 2^(len(depths)-1)
+                    ps = ps * (2 ** (len(depths) - 1))
+                self._processor.patch_size = ps
             if getattr(self._processor, "vision_feature_select_strategy", None) is None:
                 self._processor.vision_feature_select_strategy = getattr(
                     self._model.config, "vision_feature_select_strategy", "default"
