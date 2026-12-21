@@ -1,4 +1,4 @@
-"""Vòng lặp ReAct dùng chung cho ChartAgent (E6/E7) và các ablation ReAct (E4/E5).
+"""Vòng lặp ReAct dùng chung cho ChartAgent (E6) và các ablation ReAct (E4/E5).
 
 Mỗi bước:
 1. Gọi MLLM với hội thoại hiện tại (ảnh cũ được lược bớt, chỉ giữ ảnh gốc + K ảnh trung gian gần nhất).

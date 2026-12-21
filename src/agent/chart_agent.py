@@ -1,7 +1,7 @@
 """Lõi ChartAgent (paper mục 3, Hình 2): Orchestrator (metadata + phân loại câu hỏi + Smart Routing)
 -> vòng ReAct với 16 tool thị giác + Visual Self-Verification -> Fallback về MLLM gốc.
 
-Các thành phần có thể bật/tắt để ablation (E7) qua `ChartAgentConfig`:
+Các thành phần có thể bật/tắt để ablation qua `ChartAgentConfig`:
 - `enable_smart_routing`: tắt = mọi câu hỏi đều vào vòng agent.
 - `use_few_shot_icl`: tắt = không chèn ví dụ ICL theo loại biểu đồ.
 - `enable_visual_self_verification`: tắt = không gửi ảnh trung gian cho model (chỉ gửi văn bản).

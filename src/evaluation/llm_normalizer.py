@@ -6,7 +6,7 @@
 Kết quả được cache theo (query, label, prediction, mode) vào file JSONL để chạy lại không tốn lượt gọi.
 Dùng bất kỳ MLLM nào trong configs/models.yaml (mặc định model local trên Kaggle; paper dùng GPT-4o).
 
-Usage (trong notebook 08, trên GPU Kaggle hoặc API):
+Usage (trên GPU Kaggle hoặc API):
     from src.evaluation.llm_normalizer import LLMEvaluator
     ev = LLMEvaluator(mllm, cache_path="outputs/llm_eval_cache.jsonl")
     records = ev.annotate(records, mode="standardize")      # thêm trường llm_correct, llm_detail

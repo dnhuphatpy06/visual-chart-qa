@@ -1,6 +1,6 @@
 """So sánh nhiều hệ thống trên CÙNG tập mẫu: bảng accuracy, khoảng tin cậy bootstrap, kiểm định McNemar.
 
-Đầu vào là các file predictions.jsonl của từng thí nghiệm (E1..E7); chỉ so trên giao các sample_id
+Đầu vào là các file predictions.jsonl của từng thí nghiệm (E1..E6); chỉ so trên giao các sample_id
 chung để công bằng (README 5.7: cùng tập con, cùng ngưỡng 5%).
 
 Usage:

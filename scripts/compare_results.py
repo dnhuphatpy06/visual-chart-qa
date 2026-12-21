@@ -1,4 +1,4 @@
-"""So sánh nhiều lần chạy (E1–E7) trên giao các mẫu chung: accuracy + CI bootstrap 95%, McNemar
+"""So sánh nhiều lần chạy (E1–E6) trên giao các mẫu chung: accuracy + CI bootstrap 95%, McNemar
 so với hệ thống mốc, phân rã theo loại biểu đồ. Ghi comparison.json + comparison.md.
 
 Usage:
@@ -27,7 +27,7 @@ def find_runs(results_root: Path) -> list[Path]:
         results_root: Thư mục gốc.
 
     Returns:
-        Danh sách thư mục, sắp theo tên (E1 trước E7).
+        Danh sách thư mục, sắp theo tên (E1 trước E6).
     """
     return sorted(p.parent for p in results_root.glob("*/predictions.jsonl"))
 

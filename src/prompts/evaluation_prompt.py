@@ -4,7 +4,7 @@
   {"ground_truth_filtered", "response_filtered"}, sau đó so khớp số học (sai số 5%) hoặc chuỗi.
 - N.3.2 `LLM_JUDGE_PROMPT`: LLM-as-a-Judge trả "True"/"False" (GPT-Accuracy).
 - N.4.1 `VISUAL_COMPLEXITY_PROMPT` (chỉ có ảnh) và N.4.2 `REASONING_COMPLEXITY_PROMPT` (ảnh + câu hỏi):
-  nhãn Easy/Medium/Hard dạng JSON — dùng cho phân tích kết quả theo độ khó (notebook 08).
+  nhãn Easy/Medium/Hard dạng JSON — dùng cho phân tích kết quả theo độ khó.
 
 Usage:
     from src.prompts.evaluation_prompt import STANDARDIZATION_PROMPT

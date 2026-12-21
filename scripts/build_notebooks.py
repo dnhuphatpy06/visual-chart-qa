@@ -1,4 +1,4 @@
-"""Sinh các notebook thí nghiệm Kaggle (notebooks/00_*.ipynb ... 08_*.ipynb) từ một nguồn duy nhất.
+"""Sinh các notebook thí nghiệm Kaggle (notebooks/00_*.ipynb ... 06_*.ipynb) từ một nguồn duy nhất.
 
 Các notebook dùng chung khối ô (clone repo, cài thư viện, kiểm tra GPU, dò dataset + manifest, in prompt, demo,
 chạy toàn bộ, kết quả, lưu zip); sửa nội dung ở đây rồi chạy lại script thay vì sửa tay từng notebook.
@@ -109,7 +109,7 @@ def config_cell(experiments: list[str], extra: str = "") -> dict[str, Any]:
         OVERRIDES = {{}}                   # ghi đè cấu hình, vd {{"agent": {{"max_steps": 8}}}}
         DEMO_SAMPLES = 1                   # số mẫu chạy demo in chi tiết từng bước
         WORK = "/kaggle/working"
-        OUT_ROOT = f"{{WORK}}/results"       # kết quả chính (dùng cho notebook 08)
+        OUT_ROOT = f"{{WORK}}/results"       # kết quả chính
         DEMO_ROOT = f"{{WORK}}/demo"         # kết quả demo (tách riêng để không lẫn vào so sánh)
         MANIFEST_DIR = f"{{WORK}}/manifests"
         {extra}
@@ -495,26 +495,6 @@ NOTEBOOKS["06_chartagent.ipynb"] = [
     config_cell(["E6_chartagent"]),
 ] + AGENT_STANDARD
 
-NOTEBOOKS["07_ablation_chartagent_components.ipynb"] = [
-    header("E7 — Ablation các thành phần của ChartAgent", '''
-        Mỗi biến thể tắt / thay một thành phần, chạy trên **cùng manifest và cùng model** với E6:
-
-        | Thí nghiệm | Thay đổi |
-        |---|---|
-        | E7a_no_routing | Tắt Smart Routing: mọi câu hỏi vào vòng tác tử |
-        | E7b_no_icl | Bỏ ví dụ ICL theo loại biểu đồ |
-        | E7c_no_visual_verification | Không gửi ảnh trung gian lại cho model |
-        | E7d_no_fallback | Không fallback về MLLM gốc |
-        | E7e_color_segmentation | Phân đoạn theo màu thay cho SAM |
-        | E7f_relevant_tools | Chỉ mô tả các tool liên quan loại biểu đồ (prompt ngắn) |
-
-        Mỗi biến thể tốn thời gian gần bằng E6: nếu không đủ 12h/phiên, chia `EXPERIMENTS` thành nhiều phiên
-        (kết quả có `resume`). Kết quả E6 (notebook 06) dùng làm mốc so sánh trong notebook 08.
-    ''' + SAVED_INFO.format(extra=AGENT_EXTRA)),
-    config_cell(["E7a_no_routing", "E7b_no_icl", "E7c_no_visual_verification", "E7d_no_fallback",
-                 "E7e_color_segmentation", "E7f_relevant_tools"]),
-] + AGENT_STANDARD
-
 # ----------------------------------------------------------------------------------------------
 # 00: kiểm tra môi trường + tool (không cần MLLM)
 # ----------------------------------------------------------------------------------------------
@@ -598,156 +578,6 @@ NOTEBOOKS["00_setup_and_tools_check.ipynb"] = [
             print("Trả lời:", text, "\\n", info)
     '''),
 ]
-
-# ----------------------------------------------------------------------------------------------
-# 08: tổng hợp + so sánh
-# ----------------------------------------------------------------------------------------------
-NOTEBOOKS["08_evaluation_and_analysis.ipynb"] = [
-    header("08 — Tổng hợp, so sánh và phân tích lỗi", '''
-        Đọc mọi thư mục kết quả `<experiment>__<model>/` (từ `OUT_ROOT` của phiên này, hoặc từ output của các notebook
-        trước được Add Input vào phiên này) và:
-        - bảng so sánh accuracy + khoảng tin cậy bootstrap 95% + kiểm định McNemar so với mốc (trên giao các mẫu chung);
-        - accuracy theo loại biểu đồ, theo có/không in số; biểu đồ cột so sánh;
-        - phân tích tác tử: route, tool, tự sửa lỗi;
-        - bảng lỗi để phân tích định tính; (tùy chọn) chấm lại bằng LLM judge (N.3.1/N.3.2, cần GPU).
-        Notebook này không cần GPU trừ khi bật `USE_LLM_JUDGE`.
-    '''),
-    code('''
-        # ==================== CẤU HÌNH ====================
-        REPO_URL = "https://github.com/dnhuphatpy06/visual-chart-qa.git"
-        BRANCH = "main"
-        WORK = "/kaggle/working"
-        RESULT_ROOTS = [f"{WORK}/results", "/kaggle/input"]   # nơi tìm các thư mục kết quả (có predictions.jsonl)
-        BASELINE = None            # tên lần chạy làm mốc McNemar (None = tự chọn E2_cot nếu có)
-        GROUP_FIELD = "chart_type" # chart_type | source | is_annotated | lang
-        USE_LLM_JUDGE = False      # True = chấm lại các mẫu rule-based chấm sai bằng LLM (cần GPU)
-        JUDGE_MODE = "standardize" # standardize (N.3.1) | judge (N.3.2)
-        OUT_DIR = f"{WORK}/analysis"
-    '''),
-    SETUP_CODE,
-    PIP_CODE,
-    code('''
-        import json
-        from pathlib import Path
-        import pandas as pd
-        import matplotlib.pyplot as plt
-        from IPython.display import Markdown
-        from src.config import load_project_config
-        from src.evaluation.comparison import compare_systems, comparison_markdown, load_predictions
-
-        cfg = load_project_config()
-        runs = {}
-        for root in RESULT_ROOTS:
-            for p in sorted(Path(root).rglob("predictions.jsonl")) if Path(root).exists() else []:
-                if "__demo" in str(p) or "/demo/" in str(p):
-                    continue
-                runs.setdefault(p.parent.name, p.parent)
-        print(f"{len(runs)} lần chạy:")
-        for k, v in runs.items():
-            print(" ", k, "->", v)
-        Path(OUT_DIR).mkdir(parents=True, exist_ok=True)
-    '''),
-    md('## Tính lại độ đo (và tùy chọn chấm bằng LLM)'),
-    code('''
-        from src.experiments import finalize_run
-        if USE_LLM_JUDGE:
-            from src.experiments.environment import assign_devices, require_gpu
-            from src.experiments import get_mllm
-            from src.evaluation.llm_normalizer import LLMEvaluator
-            require_gpu(1)
-            cfg = assign_devices(cfg)
-            judge_mllm = get_mllm(cfg["evaluation"].get("normalizer_model", "qwen25_vl_7b_local"), cfg)
-        summaries = {}
-        for name, d in runs.items():
-            work_dir = Path(OUT_DIR) / "runs" / name
-            if str(d).startswith("/kaggle/input"):
-                # input là read-only: sao chép sang working để ghi eval
-                import shutil
-                if not work_dir.exists():
-                    shutil.copytree(d, work_dir)
-                d = runs[name] = work_dir
-            if USE_LLM_JUDGE:
-                recs = load_predictions(d / "predictions.jsonl")
-                recs = LLMEvaluator(judge_mllm, cache_path=d / "llm_eval_cache.json").annotate(recs, mode=JUDGE_MODE, only_rule_wrong=True)
-                (d / "predictions.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False, default=str) + "\\n" for r in recs), encoding="utf-8")
-            summaries[name] = finalize_run(d, cfg, write_report=False)
-        overview = pd.DataFrame({n: {"n": s["total"], "acc": s["overall_accuracy"], "contains_acc": s["contains_accuracy"],
-                                     "llm_acc": (s.get("llm_accuracy") or {}).get("acc"), "sys_errors": s["n_errors_system"]}
-                                 for n, s in summaries.items()}).T
-        display(overview)
-    '''),
-    md('## So sánh trên giao các mẫu chung (CI 95%, McNemar)'),
-    code('''
-        systems = {n: load_predictions(d / "predictions.jsonl") for n, d in runs.items()}
-        baseline = BASELINE or next((n for n in systems if n.startswith("E2_cot")), None)
-        result = compare_systems(systems, cfg["evaluation"]["relative_tolerance"], GROUP_FIELD, baseline,
-                                 int(cfg["evaluation"].get("bootstrap_samples", 1000)))
-        md_text = comparison_markdown(result)
-        (Path(OUT_DIR) / "comparison.md").write_text(md_text, encoding="utf-8")
-        (Path(OUT_DIR) / "comparison.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
-        display(Markdown(md_text))
-    '''),
-    code('''
-        # Biểu đồ: accuracy tổng và theo nhóm
-        ov = pd.DataFrame(result["overall"]).set_index("system")
-        ax = ov["acc"].plot.barh(figsize=(9, 0.5 * len(ov) + 1.5), xlabel="Accuracy (%)", title=f"Accuracy (n={result['common_n']})")
-        ax.invert_yaxis(); plt.tight_layout(); plt.savefig(Path(OUT_DIR) / "accuracy_overall.png", dpi=150); plt.show()
-        if result.get("by_group"):
-            bg = pd.DataFrame({g: {sys_: v["acc"] for sys_, v in d.items()} for g, d in result["by_group"].items()}).T
-            bg.plot.bar(figsize=(max(10, 0.6 * len(bg)), 5), ylabel="Accuracy (%)", title=f"Accuracy theo {GROUP_FIELD}")
-            plt.tight_layout(); plt.savefig(Path(OUT_DIR) / f"accuracy_by_{GROUP_FIELD}.png", dpi=150); plt.show()
-    '''),
-    md('## Phân tích tác tử (route, tool, tự sửa lỗi)'),
-    code('''
-        rows = []
-        for name, s in summaries.items():
-            t = s.get("trajectory", {})
-            rows.append({"run": name, "routes": t.get("route_distribution"), "terminations": t.get("termination_distribution"),
-                         "fallback_rate": t.get("fallback_rate"), "self_recovery": t.get("self_recovery"),
-                         "avg_steps": (t.get("steps") or {}).get("mean"), "avg_latency": (t.get("latency_sec") or {}).get("mean")})
-        display(pd.DataFrame(rows).set_index("run"))
-        for name, s in summaries.items():
-            tu = s.get("trajectory", {}).get("tool_usage")
-            if tu:
-                print("Tool usage —", name)
-                display(pd.DataFrame(tu).T.sort_values("calls", ascending=False))
-    '''),
-    md('## Phân tích lỗi định tính'),
-    code('''
-        # Mẫu mà ChartAgent sai nhưng baseline đúng (và ngược lại)
-        agent = next((n for n in systems if n.startswith("E6_")), None)
-        ref = baseline or next((n for n in systems if n != agent), None)
-        df_diff = pd.DataFrame()
-        if agent and ref:
-            a = {r["sample_id"]: r for r in systems[agent]}
-            b = {r["sample_id"]: r for r in systems[ref]}
-            common = sorted(set(a) & set(b))
-            diff = [{"sample_id": i, "type": a[i].get("source"), "query": a[i].get("query"), "label": a[i].get("label"),
-                     agent: a[i].get("prediction"), ref: b[i].get("prediction"), "route": a[i].get("route"),
-                     "agent_correct": a[i].get("correct"), "baseline_correct": b[i].get("correct")}
-                    for i in common if a[i].get("correct") != b[i].get("correct")]
-            df_diff = pd.DataFrame(diff)
-            print(f"{agent} vs {ref}: {len(df_diff)} mẫu khác kết quả")
-            df_diff.to_csv(Path(OUT_DIR) / "agent_vs_baseline_diff.csv", index=False)
-            display(df_diff.head(40))
-        for name, s in summaries.items():
-            errs = pd.DataFrame(s.get("sample_errors", []))
-            if len(errs):
-                errs.to_csv(Path(OUT_DIR) / f"errors_{name}.csv", index=False)
-        print("Đã lưu bảng lỗi vào", OUT_DIR)
-    '''),
-    code('''
-        # Xem trace của một mẫu bất kỳ
-        from src.visualization import show_trace
-        if agent and len(df_diff):
-            show_trace(runs[agent], df_diff.iloc[0]["sample_id"])
-    '''),
-    code('''
-        import shutil
-        print(shutil.make_archive(f"{WORK}/analysis", "zip", OUT_DIR))
-    '''),
-]
-
 
 
 def main() -> None:

@@ -1,6 +1,6 @@
 # Cấu hình chung cho dự án Visual Chart QA (tái cài đặt ChartAgent, ACL 2026).
 # File này được gộp với configs/models.yaml (preset MLLM) và configs/experiments.yaml
-# (định nghĩa thí nghiệm E1–E7) bởi src/config.py:load_project_config.
+# (định nghĩa thí nghiệm E1–E6) bởi src/config.py:load_project_config.
 # Mọi khóa ở đây có thể bị ghi đè theo từng thí nghiệm (khóa `overrides` trong experiments.yaml)
 # hoặc từ notebook (tham số `overrides` của run_experiment).
 
@@ -32,7 +32,7 @@ agent:
   # Paper dùng tối đa 15 vòng; với model 7B trên T4, 10 vòng là đủ và tiết kiệm thời gian.
   max_steps: 10
   temperature: 0.0
-  # --- Các thành phần của ChartAgent (bật/tắt để ablation E7) ---
+  # --- Các thành phần của ChartAgent (bật/tắt từng thành phần) ---
   enable_smart_routing: true          # tắt = mọi câu hỏi đều vào vòng ReAct
   enable_visual_self_verification: true  # tắt = không đưa ảnh trung gian của tool lại cho MLLM
   enable_fallback: true               # tắt = không quay về MLLM gốc khi tool thất bại / hết vòng
@@ -85,7 +85,7 @@ tools:
 evaluation:
   relative_tolerance: 0.05
   multi_tolerances: [0.001, 0.01, 0.03, 0.05, 0.10, 0.15]
-  # Chuẩn hóa bằng LLM theo N.3.1 (cần một MLLM/LLM; mặc định tắt, notebook 08 có thể bật)
+  # Chuẩn hóa bằng LLM theo N.3.1 (cần một MLLM/LLM; mặc định tắt)
   use_llm_normalizer: false
   normalizer_model: qwen25_vl_7b_local
   enable_vi_en_label_mapping: true

@@ -1,4 +1,4 @@
-"""Chạy một thí nghiệm (E1–E7, định nghĩa trong configs/experiments.yaml) trên một manifest.
+"""Chạy một thí nghiệm (E1–E6, định nghĩa trong configs/experiments.yaml) trên một manifest.
 
 Kết quả ghi vào `<out-root>/<experiment>__<model>/` (predictions.jsonl, traces/, artifacts/, eval.json,
 summary.md, report.html) — xem docstring `src/experiments/runner.py`.
@@ -9,7 +9,7 @@ Usage:
     python scripts/run_experiment.py --list
     python scripts/run_experiment.py --experiment E6_chartagent --manifest /kaggle/working/manifests/chartx_per10_180.json \
         --out-root /kaggle/working/results --limit 20
-    python scripts/run_experiment.py --experiment E7b_no_icl --manifest m.json --set agent.max_steps=8 --set agent.verbose=true
+    python scripts/run_experiment.py --experiment E6_chartagent --manifest m.json --set agent.max_steps=8 --set agent.verbose=true
     python scripts/run_experiment.py --finalize /kaggle/working/results/E6_chartagent__qwen25_vl_7b_local   # chỉ tính lại eval/report
 """
 

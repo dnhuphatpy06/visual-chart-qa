@@ -2,7 +2,7 @@
 
 - `configs/default.yaml`: cấu hình chung (agent, tools, evaluation, runtime).
 - `configs/models.yaml`: preset MLLM -> `cfg["models"]`.
-- `configs/experiments.yaml`: định nghĩa thí nghiệm E1..E7 -> `cfg["experiments"]`.
+- `configs/experiments.yaml`: định nghĩa thí nghiệm E1..E6 -> `cfg["experiments"]`.
 - `deep_update`: ghi đè lồng nhau (dùng cho `overrides` của từng thí nghiệm / notebook).
 
 Usage:

@@ -113,7 +113,7 @@ def test_prompts_build_for_all_configs() -> None:
 
 
 def test_tool_definitions_relevant_is_shorter() -> None:
-    """Chế độ 'relevant' (E7f) cho prompt ngắn hơn 'full'."""
+    """Chế độ 'relevant' cho prompt ngắn hơn 'full'."""
     full = render_tool_definitions("en", "chart", "bar", "full")
     rel = render_tool_definitions("en", "chart", "bar", "relevant")
     assert len(rel) < len(full) and "get_bar" in rel and "get_radial" not in rel

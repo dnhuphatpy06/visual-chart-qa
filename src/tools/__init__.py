@@ -2,7 +2,7 @@
 cơ bản cho ablation, cùng hàm dựng namespace cho executor theo bộ công cụ.
 
 Bộ công cụ (`toolset`) dùng trong các thí nghiệm:
-- "chart": 16 công cụ của paper (ChartAgent, E6/E7).
+- "chart": 16 công cụ của paper (ChartAgent, E6).
 - "chart+basic": 16 công cụ + crop/zoom (biến thể tùy chọn).
 - "basic": chỉ crop/zoom (ablation E5: ReAct + tool ảnh thông thường).
 - "none": không công cụ thị giác, chỉ Python tính toán (ablation E4: ReAct không tool).

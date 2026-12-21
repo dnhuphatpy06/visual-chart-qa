@@ -9,7 +9,7 @@ visual-chart-qa/
 ├── configs/
 │   ├── default.yaml          # cấu hình chung: agent (max_steps, routing, ICL, ...), tools (SAM/OCR), evaluation, runtime
 │   ├── models.yaml           # preset MLLM: API (Gemini/OpenAI/OpenRouter) và local HF (Qwen2.5-VL, ChartInstruct, ChartGemma, InternVL)
-│   └── experiments.yaml      # định nghĩa thí nghiệm E1–E7 (hệ thống, toolset, model, ghi đè cấu hình, notebook)
+│   └── experiments.yaml      # định nghĩa thí nghiệm E1–E6 (hệ thống, toolset, model, ghi đè cấu hình, notebook)
 ├── src/
 │   ├── config.py             # nạp + gộp YAML, .env, Kaggle Secrets
 │   ├── mllm/                 # giao diện MLLM thống nhất + adapter (api_client.py, local_vlm.py)
@@ -23,7 +23,7 @@ visual-chart-qa/
 │   └── visualization/        # trace → HTML (từng mẫu + report.html cả lần chạy)
 ├── scripts/                  # CLI: prepare_chartx_splits, run_experiment, run_baseline, run_chartagent,
 │                             #      evaluate_results, compare_results, convert_to_chartx_format, build_notebooks, ...
-├── notebooks/                # 00–08: một notebook cho mỗi thí nghiệm (sinh bởi scripts/build_notebooks.py)
+├── notebooks/                # 00–06: một notebook cho mỗi thí nghiệm (sinh bởi scripts/build_notebooks.py)
 ├── tests/                    # test offline, không nạp model (python tests/run_tests.py)
 ├── doc/                      # tóm tắt paper, kế hoạch triển khai
 └── requirements.txt
@@ -36,7 +36,7 @@ visual-chart-qa/
   - `gpt_4o_mini`, `gpt_4o` (OpenAI API)
   - `openrouter_qwen25_vl_72b` (Qwen2.5-VL-72B qua OpenRouter)
 - **Nhánh Open-source local (Kaggle `2×T4`: đặt MLLM ở `cuda:0`, SAM/OCR ở `cuda:1`):**
-  - `qwen25_vl_7b_local` (`Qwen/Qwen2.5-VL-7B-Instruct`, 4-bit) — model mặc định của E1, E2, E4–E7
+  - `qwen25_vl_7b_local` (`Qwen/Qwen2.5-VL-7B-Instruct`, 4-bit) — model mặc định của E1, E2, E4–E6
   - `qwen25_vl_3b_local` (fp16, nhanh hơn để thử) và `qwen25_vl_7b_fp16_2gpu` (fp16 chia 2 GPU, không còn GPU cho SAM)
   - `chartinstruct_llama2_7b_local` (`ahmed-masry/ChartInstruct-LLama2`, 4-bit) — E3; `chartgemma_local` (`ahmed-masry/chartgemma`) — E3b
   - `internvl3_8b_local` (`OpenGVLab/InternVL3-8B`, 4-bit)
@@ -63,11 +63,9 @@ visual-chart-qa/
 | `04_ablation_react_no_tools.ipynb` | E4 — ReAct không tool thị giác |
 | `05_ablation_react_basic_tools.ipynb` | E5 — ReAct + crop/zoom |
 | `06_chartagent.ipynb` | E6 — ChartAgent đầy đủ |
-| `07_ablation_chartagent_components.ipynb` | E7a–f — tắt từng thành phần của ChartAgent |
-| `08_evaluation_and_analysis.ipynb` | So sánh tất cả (CI 95%, McNemar), theo loại biểu đồ, phân tích lỗi |
 
 Mọi notebook dùng cùng `SUBSET_NAME`/`PER_TYPE`/`SEED` sẽ chạy trên **đúng cùng các mẫu** (chọn tập con có seed).
-`notebooks/kaggle_runner.ipynb` và `chartx_zeroshot_baseline.ipynb` là bản cũ, được thay bởi các notebook trên.
+`notebooks/kaggle_runner.ipynb` là bản cũ, được thay bởi các notebook trên.
 
 ### 3.2. Dòng lệnh (máy có GPU hoặc dùng preset API)
 
@@ -186,9 +184,8 @@ Paper chưa công bố mã nguồn nên đồ án tự cài đặt lại dựa t
 | E4 | ReAct không tool | Ablation | Thought/Action/Observation, chỉ Python thuần (N.2.3) | 04 |
 | E5 | ReAct + tool ảnh thông thường | Ablation | `crop`, `zoom`, ảnh `display()` gửi lại model | 05 |
 | E6 | **ChartAgent** | Phương pháp đề xuất | Routing + 16 tool (SAM ViT-H + OCR) + ICL + self-verification + fallback | 06 |
-| E7a–f | ChartAgent bỏ từng thành phần | Ablation | không routing / không ICL / không ảnh trung gian / không fallback / màu thay SAM / chỉ tool liên quan | 07 |
 
-Quy ước công bằng: cả 6 hệ thống dùng chung tập mẫu, chuẩn hóa đáp án và dung sai 5%; temperature 0, cùng độ phân giải ảnh tối đa. Độ đo: accuracy với sai số tương đối 5% cho đáp án số, so khớp chuỗi cho đáp án còn lại.
+Quy ước công bằng: cả các hệ thống dùng chung tập mẫu, chuẩn hóa đáp án và dung sai 5%; temperature 0, cùng độ phân giải ảnh tối đa. Độ đo: accuracy với sai số tương đối 5% cho đáp án số, so khớp chuỗi cho đáp án còn lại.
 
 ## 6. Kết quả được lưu cho mỗi lần chạy
 

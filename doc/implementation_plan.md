@@ -26,8 +26,7 @@ Tài liệu này mô tả phần đã cài đặt, phần bám paper / phần b�
 3. `06_chartagent` — chạy `LIMIT=10` trước, xem `report.html` để kiểm tra trace, rồi chạy toàn bộ.
 4. `04`, `05` — ablation ReAct.
 5. `03` — model chuyên biểu đồ.
-6. `07` — ablation thành phần (chia nhiều phiên nếu cần).
-7. `08` — Add Input các output của notebook trước (hoặc chạy cùng phiên), tổng hợp và vẽ biểu đồ.
+6. So sánh kết quả các lần chạy bằng `scripts/compare_results.py`.
 
 Mọi notebook phải dùng cùng `SUBSET_NAME`, `PER_TYPE`, `SEED`, `ONLY_UNANNOTATED` để cùng tập mẫu.
 
@@ -42,7 +41,6 @@ Mọi notebook phải dùng cùng `SUBSET_NAME`, `PER_TYPE`, `SEED`, `ONLY_UNANN
 | E3 ChartInstruct | 1 | ~3–8 s | ~20 phút |
 | E4/E5 ReAct | 2–6 | ~30–90 s | ~2–4 giờ |
 | E6 ChartAgent | 2 (orchestrator) + 0–10 bước | ~40–150 s | ~3–7 giờ |
-| E7x (mỗi biến thể) | như E6 | như E6 | ~3–7 giờ |
 
 Nếu vượt 12h: giảm `PER_TYPE` (vd 5), dùng `LIMIT`, hoặc chạy tiếp ở phiên sau (resume đọc `predictions.jsonl`
 khi output phiên trước được Add Input và chép về `OUT_ROOT`). `runtime.max_runtime_hours` (mặc định 11h) dừng

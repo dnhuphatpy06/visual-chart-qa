@@ -1,6 +1,6 @@
 """Tạo manifest (tập con cố định, tái lập được) từ một dataset ChartX-format.
 
-Mọi thí nghiệm E1–E7 nên dùng CHUNG một manifest để so sánh công bằng. Dataset có thể là ChartX gốc,
+Mọi thí nghiệm E1–E6 nên dùng CHUNG một manifest để so sánh công bằng. Dataset có thể là ChartX gốc,
 ViChart/ChartBench đã chuyển đổi (scripts/convert_to_chartx_format.py) hoặc dataset add qua Kaggle input.
 
 Usage:
