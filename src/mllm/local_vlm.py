@@ -295,6 +295,14 @@ class LocalHFVLMClient(BaseMLLM):
 
             self._processor = AutoProcessor.from_pretrained(self.model_name)
             self._model = LlavaForConditionalGeneration.from_pretrained(self.model_name, **kwargs).eval()
+            if getattr(self._processor, "patch_size", None) is None:
+                self._processor.patch_size = getattr(
+                    getattr(self._model.config, "vision_config", None), "patch_size", 14
+                )
+            if getattr(self._processor, "vision_feature_select_strategy", None) is None:
+                self._processor.vision_feature_select_strategy = getattr(
+                    self._model.config, "vision_feature_select_strategy", "default"
+                )
         elif self.family == "paligemma":
             from transformers import AutoProcessor, PaliGemmaForConditionalGeneration
 
