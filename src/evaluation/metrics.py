@@ -71,6 +71,7 @@ def is_answer_correct(
     enable_vi_en_mapping: bool = True,
     extract_from_sentence: bool = True,
     lang: str | None = None,
+    intent: str | None = None,
 ) -> tuple[bool, str]:
     """Kiểm tra đúng/sai một dự đoán.
 
@@ -80,20 +81,18 @@ def is_answer_correct(
         relative_tolerance: Sai số tương đối cho số.
         enable_vi_en_mapping: Ánh xạ Việt-Anh khi so chữ.
         extract_from_sentence: Cho phép lấy số cuối trong câu dự đoán dài.
+        lang: "vi" dùng bộ chấm ViChartX (`vichartx.py`).
+        intent: Ý định câu hỏi (chỉ bộ chấm "vi"): `count`/`extremum_rank` phải chính xác, còn lại theo sai số.
 
     Returns:
         (đúng?, loại so sánh: "numeric" | "numeric_extracted" | "text").
     """
     if lang == "vi":
-        # ViChartX: dấu phân cách kiểu Việt, nhãn kèm đơn vị (điểm %, tỷ đồng...); None = nhãn dạng chữ
+        # ViChartX: dấu phân cách kiểu Việt, nhãn kèm đơn vị, quy đổi đơn vị, câu đếm/xếp hạng chấm chính xác
         from .vichartx import score_vi
 
-        result = score_vi(prediction, ground_truth, relative_tolerance, extract_from_sentence)
-        if result is not None:
-            return result
-        gt = None
-    else:
-        gt = parse_number(ground_truth)
+        return score_vi(prediction, ground_truth, relative_tolerance, extract_from_sentence, intent)
+    gt = parse_number(ground_truth)
     if gt is not None:
         pred = parse_number(prediction)
         if pred is not None:
@@ -139,6 +138,23 @@ def _acc(flags: list[bool]) -> float:
     return round(100.0 * sum(flags) / len(flags), 2) if flags else 0.0
 
 
+def _score_record(rec: dict[str, Any], tol: float, enable_vi_en_mapping: bool = True) -> tuple[bool, str]:
+    """Chấm một dòng predictions (ý định câu hỏi lấy từ hậu tố `sample_id`).
+
+    Args:
+        rec: Dòng predictions.
+        tol: Sai số tương đối.
+        enable_vi_en_mapping: Ánh xạ Việt-Anh.
+
+    Returns:
+        (đúng?, loại so sánh).
+    """
+    from .vichartx import question_intent
+
+    return is_answer_correct(rec.get("prediction"), rec.get("label"), tol, enable_vi_en_mapping,
+                             lang=rec.get("lang"), intent=question_intent(rec.get("sample_id")))
+
+
 def score_records(records: list[dict[str, Any]], relative_tolerance: float = 0.05, enable_vi_en_mapping: bool = True) -> list[dict[str, Any]]:
     """Chấm từng dòng, trả về danh sách {sample_id, correct, answer_type, contained}.
 
@@ -152,7 +168,7 @@ def score_records(records: list[dict[str, Any]], relative_tolerance: float = 0.0
     """
     out = []
     for rec in records:
-        ok, atype = is_answer_correct(rec.get("prediction"), rec.get("label"), relative_tolerance, enable_vi_en_mapping, lang=rec.get("lang"))
+        ok, atype = _score_record(rec, relative_tolerance, enable_vi_en_mapping)
         out.append({
             "sample_id": rec.get("sample_id"),
             "correct": ok,
@@ -214,7 +230,7 @@ def evaluate_predictions(
             summary[f"by_{f}"] = {k: {"n": len(v), "acc": _acc(v)} for k, v in sorted(grp.items())}
     if multi_tolerances:
         summary["multi_tolerance_accuracy"] = {
-            f"{tol * 100:g}%": _acc([is_answer_correct(r.get("prediction"), r.get("label"), tol, enable_vi_en_mapping, lang=r.get("lang"))[0] for r in records])
+            f"{tol * 100:g}%": _acc([_score_record(r, tol, enable_vi_en_mapping)[0] for r in records])
             for tol in multi_tolerances
         }
     if any("llm_correct" in r for r in records):

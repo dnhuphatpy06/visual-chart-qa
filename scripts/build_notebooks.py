@@ -80,12 +80,14 @@ def notebook(cells: list[dict[str, Any]]) -> dict[str, Any]:
 # ----------------------------------------------------------------------------------------------
 # Khối dùng chung
 # ----------------------------------------------------------------------------------------------
-def config_cell(experiments: list[str], extra: str = "") -> dict[str, Any]:
+def config_cell(experiments: list[str], extra: str = "", subset_name: str = "per10", per_type: int = 10) -> dict[str, Any]:
     """Ô cấu hình đầu notebook (người dùng chỉ cần sửa ô này).
 
     Args:
         experiments: Danh sách thí nghiệm mặc định.
         extra: Dòng cấu hình bổ sung.
+        subset_name: Tên manifest mặc định (`SUBSET_NAME`).
+        per_type: Số mẫu mỗi loại mặc định (`PER_TYPE`, 0 = không phân tầng).
 
     Returns:
         Ô code.
@@ -97,8 +99,8 @@ def config_cell(experiments: list[str], extra: str = "") -> dict[str, Any]:
         BRANCH = "main"
         DATA_ROOT = "/kaggle/input"        # nơi Kaggle mount dataset (Add Input); dataset phải có cấu trúc ChartX
         DATASET_HINT = None                # chuỗi con tên dataset khi có nhiều input (vd "chartx", "vichart"); None = lớn nhất
-        SUBSET_NAME = "per10"              # tên manifest; CÙNG tên + cùng tham số => cùng tập mẫu ở mọi notebook
-        PER_TYPE = 10                      # số mẫu mỗi loại biểu đồ (0 = không phân tầng)
+        SUBSET_NAME = "{subset_name}"              # tên manifest; CÙNG tên + cùng tham số => cùng tập mẫu ở mọi notebook
+        PER_TYPE = {per_type}                      # số mẫu mỗi loại biểu đồ (0 = không phân tầng)
         SIZE = 0                           # tổng số mẫu (0 = không giới hạn / trần tổng khi dùng PER_TYPE)
         ONLY_UNANNOTATED = False           # True = bỏ biểu đồ có in số (ChartX *_num)
         SEED = 42
@@ -679,12 +681,15 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         Ô cấu hình có `METADATA_PROMPT_OVERRIDE` / `QUESTION_PROMPT_OVERRIDE` để thử sửa prompt ngay trong notebook
         (không cần commit). Mỗi ảnh P1 tốn một lượt gọi có ảnh; P2 chỉ gọi văn bản nên rất nhanh.
     '''),
-    config_cell(["E6_chartagent"], extra='''
-        N_PER_TYPE_P1 = 1                  # số ảnh mỗi loại biểu đồ để thử P1
-        MAX_P1 = 24                        # trần tổng số ảnh P1 (mỗi ảnh vài giây đến vài chục giây)
-        MAX_P2 = 200                       # trần số câu hỏi P2 (gọi văn bản, nhanh)
+    config_cell(["E6_chartagent"], subset_name="p1_all", per_type=0, extra='''
+        # ViChartX có 224 ảnh (12 loại, ít nhất 10 ảnh/loại, mỗi ảnh có cả bản co_so_lieu và khong_so_lieu). PER_TYPE = 0 giữ
+        # MỌI câu hỏi để chọn ảnh theo loại không bị thiếu; chọn mẫu P1/P2 do N_PER_TYPE_P1 / MAX_P2 bên dưới quyết định.
+        N_PER_TYPE_P1 = 10                 # số ảnh mỗi loại để thử P1 (xen kẽ có/không in số); 10 = hết ảnh của loại ít nhất
+        MAX_P1 = 120                       # trần tổng số ảnh P1 = 12 loại x 10; ~40s/ảnh => khoảng 80 phút cho một lượt chạy
+        MAX_P2 = 200                       # trần số câu hỏi P2, lấy NGẪU NHIÊN (SEED) trên toàn bộ manifest; gọi văn bản, nhanh
         WITH_VOCABULARY = True             # nối danh sách tên loại biểu đồ vào P1 (bổ sung của đồ án)
         QUESTION_CLASSIFIER = "llm"        # "llm" | "rule" (P2)
+        SPLIT_CLASSIFICATION = False       # True = tách lời gọi: lượt ngắn (chart_type + annotation_type) rồi lượt metadata
         METADATA_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P1 để thử nghiệm (None = dùng prompt trong repo)
         QUESTION_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P2, phải chứa {query}
     '''),
@@ -700,6 +705,8 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         from src.agent.orchestrator import ChartOrchestrator, rule_classify_question
         from src.agent.trace import TraceRecorder
         from src.experiments import get_mllm
+        from src.evaluation.chart_type_eval import (annotation_errors_by_type, annotation_summary, routing_ok,
+                                                    tier_counts, type_error_tier)
         from src.experiments.runner import open_image
         from src.prompts import get_prompts
         from src.prompts.chart_types import canonicalize_chart_type, chart_family
@@ -717,7 +724,8 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             # Orchestrator theo ngôn ngữ, có áp dụng các prompt ghi đè
             if lang not in _orch:
                 o = ChartOrchestrator(mllm, lang=lang, question_classifier=QUESTION_CLASSIFIER,
-                                      image_max_side=cfg["agent"].get("tool_image_max_side"))
+                                      image_max_side=cfg["agent"].get("tool_image_max_side"),
+                                      split_classification=SPLIT_CLASSIFICATION)
                 base = get_prompts(lang)
                 meta_prompt = METADATA_PROMPT_OVERRIDE or build_metadata_prompt(lang, with_vocabulary=WITH_VOCABULARY)
                 o.prompts = replace(base, metadata_extraction=meta_prompt,
@@ -734,6 +742,8 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             o = get_orch(lg)
             print("#" * 90, f"\\n# lang={lg}\\n" + "#" * 90)
             print("===== P1 metadata =====\\n" + o.prompts.metadata_extraction)
+            if SPLIT_CLASSIFICATION:
+                print("\\n===== P1a classify (lượt ngắn) =====\\n" + o.prompts.classify)
             print("\\n===== P2 question_type =====\\n" + o.prompts.question_type)
     '''),
     md('''
@@ -754,14 +764,16 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         for t in sorted(by_type):
             pool = by_type[t][:]
             rng.shuffle(pool)
-            seen_img, picked = set(), []
+            uniq, seen_img = [], set()
             for s in pool:                          # mỗi ảnh chỉ thử một lần dù có nhiều câu hỏi
                 if s.image_path not in seen_img:
-                    picked.append(s)
+                    uniq.append(s)
                     seen_img.add(s.image_path)
-                if len(picked) >= N_PER_TYPE_P1:
-                    break
-            p1_samples += picked
+            ann = [s for s in uniq if s.is_annotated]            # xen kẽ có/không in số để annotation_type cân bằng
+            unann = [s for s in uniq if not s.is_annotated]
+            order = [x for pair in zip(ann, unann) for x in pair]
+            order += ann[len(unann):] + unann[len(ann):]
+            p1_samples += order[:N_PER_TYPE_P1]
         p1_samples = p1_samples[:MAX_P1]
         print(f"P1: {len(p1_samples)} ảnh thuộc {len({s.source for s in p1_samples})} loại")
 
@@ -777,7 +789,10 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
                 meta, err = None, f"{type(exc).__name__}: {exc}"[:200]
             dt = time.perf_counter() - t0
             calls = trace.data["mllm_calls"]
-            raw = calls[-1].get("response", "") if calls else ""
+            by_purpose = {c.get("purpose"): c for c in calls}      # classify / metadata / metadata_chart_type
+            raw = (by_purpose.get("metadata") or (calls[-1] if calls else {})).get("response", "")
+            raw_cls = (by_purpose.get("classify") or {}).get("response", "")
+            lat_cls = (by_purpose.get("classify") or {}).get("latency_sec")
             st = next((x for x in trace.data["stages"] if x["name"] == "metadata"), {})
             gt_key = canonicalize_chart_type(s.chart_type or s.source)
             gt_annot = "annotated" if s.is_annotated else ("unannotated" if s.is_annotated is False else "?")
@@ -786,14 +801,18 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
                    "pred_type_raw": (meta or {}).get("chart_type"), "pred_type": (meta or {}).get("chart_type_canonical"),
                    "pred_family": (meta or {}).get("chart_family"), "pred_annot": (meta or {}).get("annotation_type"),
                    "parse_ok": st.get("parse_ok"), "retried": bool(st.get("chart_type_retry")), "n_legend": len((meta or {}).get("legend") or []),
+                   "classify_parse_ok": st.get("classify_parse_ok"), "classify_fallback": st.get("classify_fallback"),
+                   "classify_s": round(lat_cls, 1) if isinstance(lat_cls, (int, float)) else None,
                    "latency_s": round(dt, 1), "error": err}
+            row["type_tier"] = type_error_tier(row["gt_type"], row["pred_type"])
+            row["routing_ok"] = routing_ok(row["gt_type"], row["pred_type"])
             row["type_ok"] = row["pred_type"] == row["gt_type"]
             row["family_ok"] = row["pred_family"] == row["gt_family"]
             row["annot_ok"] = row["pred_annot"] == row["gt_annot"]
             p1_rows.append(row)
-            p1_meta[s.sample_id] = {"meta": meta, "raw": raw, "sample": s}
+            p1_meta[s.sample_id] = {"meta": meta, "raw": raw, "raw_cls": raw_cls, "sample": s}
             print(f"[{i + 1}/{len(p1_samples)}] {row['gt_type']:<22} -> {str(row['pred_type_raw'])[:34]:<34} "
-                  f"type={'OK' if row['type_ok'] else 'X '} fam={'OK' if row['family_ok'] else 'X '} "
+                  f"type={'OK' if row['type_ok'] else 'X '} route={'OK' if row['routing_ok'] else 'X '} fam={'OK' if row['family_ok'] else 'X '} "
                   f"annot={'OK' if row['annot_ok'] else 'X '} {row['latency_s']}s")
         df_p1 = pd.DataFrame(p1_rows)
         print("VRAM đỉnh:", vram())
@@ -803,16 +822,47 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         print(f"hỏi lại chart_type: {int(df_p1['retried'].sum())}/{len(df_p1)} ảnh")
         print(f"đúng loại     : {df_p1['type_ok'].mean():.0%}   (khóa chuẩn)")
         print(f"đúng họ       : {df_p1['family_ok'].mean():.0%}   (họ quyết định ICL / nhóm tool)")
+        print(f"đúng lớp routing: {df_p1['routing_ok'].mean():.0%}   (cùng nhóm tool + ICL; histogram≡bar_vertical, ring≡pie)")
         print(f"đúng annot    : {df_p1['annot_ok'].mean():.0%}   (quyết định routing)")
         print(f"thời gian TB  : {df_p1['latency_s'].mean():.1f}s/ảnh")
+        if SPLIT_CLASSIFICATION:
+            print(f"lượt phân loại: parse OK {df_p1['classify_parse_ok'].fillna(False).mean():.0%} | "
+                  f"lùi về một lượt {int(df_p1['classify_fallback'].fillna(False).sum())}/{len(df_p1)} | "
+                  f"{df_p1['classify_s'].mean():.1f}s/ảnh")
         display(df_p1.drop(columns=["sample_id"]))
         print(f"\\nSai họ biểu đồ: {int((~df_p1['family_ok']).sum())}")
         display(pd.crosstab(df_p1["gt_type"], df_p1["pred_type"].fillna("None")))
     '''),
+    md('''
+        ### Phân tích lỗi P1 (confusion matrix)
+        - **Tầng lỗi loại biểu đồ** theo hậu quả với agent: `exact` / `equivalent` (cùng nhóm tool + ICL) / `light` (cùng nhóm tool,
+          khác ICL) / `medium` (nhóm tool giao nhau) / `heavy` (nhóm tool rời nhau).
+        - **annotation_type**: ma trận nhầm lẫn, precision/recall/F1 từng lớp và baseline "luôn đoán lớp đông nhất" để biết 77% hơn
+          ngẫu nhiên bao nhiêu và model lệch về hướng nào (đoán thừa "annotated" làm agent bỏ qua tool cho biểu đồ unannotated).
+    '''),
+    code('''
+        print("Tầng lỗi loại biểu đồ:", tier_counts(zip(df_p1["gt_type"], df_p1["pred_type"])))
+        display(df_p1[df_p1["type_tier"] != "exact"].groupby(["type_tier", "gt_type", "pred_type"]).size().rename("n").to_frame())
+
+        rows = df_p1.to_dict("records")
+        summ = annotation_summary(rows)
+        print(f"\\nannotation_type: n={summ['n']} | accuracy={summ['accuracy']:.0%} | macro-F1={summ['macro_f1']:.2f} | "
+              f"baseline lớp đông nhất={summ['majority_baseline']:.0%}")
+        for c in ("annotated", "unannotated"):
+            v = summ[c]
+            print(f"  {c:<12} precision={v['precision']:.2f} recall={v['recall']:.2f} F1={v['f1']:.2f} (n gốc={v['support']})")
+        display(pd.crosstab(df_p1["gt_annot"], df_p1["pred_annot"].fillna("None"), margins=True))
+
+        err = pd.DataFrame(annotation_errors_by_type(rows)).T
+        print("\\nLỗi annotation theo loại biểu đồ gốc (false_annotated = gốc unannotated nhưng đoán annotated):")
+        display(err)
+        print("annot_ok theo parse_ok của JSON gốc (lỗi có dồn vào phản hồi hỏng không?):")
+        display(pd.crosstab(df_p1["parse_ok"].fillna(False), df_p1["annot_ok"]))
+    '''),
     code('''
         # Ảnh + phản hồi thô của các mẫu SAI loại biểu đồ hoặc SAI annotation_type
         import matplotlib.pyplot as plt
-        bad_ids = [sid for sid, r in zip(p1_meta, p1_rows) if not (r["type_ok"] and r["annot_ok"])][:6]
+        bad_ids = [sid for sid, r in zip(p1_meta, p1_rows) if not (r["routing_ok"] and r["annot_ok"])][:6]
         for sid in bad_ids:
             d = p1_meta[sid]
             s = d["sample"]
@@ -821,6 +871,8 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             ax.axis("off")
             ax.set_title(f"GT: {s.source} / annot={s.is_annotated}", fontsize=10)
             plt.show()
+            if d.get("raw_cls"):
+                print("PHẢN HỒI LƯỢT PHÂN LOẠI:\\n", d["raw_cls"][:400])
             print("PHẢN HỒI THÔ:\\n", d["raw"][:1200], "\\n", "-" * 80)
     '''),
     md('''
@@ -838,7 +890,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
                 return "numeric"
             return "qualitative"
 
-        p2_samples = samples[:MAX_P2]
+        p2_samples = random.Random(SEED).sample(samples, min(MAX_P2, len(samples)))   # ngẫu nhiên: samples xếp theo loại nên cắt đầu sẽ lệch
         p2_rows = []
         t0 = time.perf_counter()
         for s in p2_samples:

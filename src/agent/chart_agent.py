@@ -60,6 +60,7 @@ class ChartAgentConfig:
     enable_fallback: bool = True
     use_few_shot_icl: bool = True
     question_classifier: str = "llm"
+    split_classification: bool = False
     tool_definitions: str = "full"
     include_chart_type_guide: bool = True
     include_basic_tools: bool = False
@@ -108,7 +109,8 @@ class ChartAgent:
         self.mllm = reasoning_mllm
         self.prompts = get_prompts(self.cfg.lang)
         self.orchestrator = ChartOrchestrator(
-            orchestrator_mllm or reasoning_mllm, lang=self.cfg.lang, question_classifier=self.cfg.question_classifier
+            orchestrator_mllm or reasoning_mllm, lang=self.cfg.lang, question_classifier=self.cfg.question_classifier,
+            split_classification=self.cfg.split_classification,
         )
         self.toolset = "chart+basic" if self.cfg.include_basic_tools else "chart"
 

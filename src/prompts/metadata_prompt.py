@@ -8,6 +8,9 @@
   của đồ án (paper không có), bật/tắt bằng tham số.
 - `QUESTION_TYPE_PROMPT_TEMPLATE_*`: paper có khái niệm numeric/qualitative trong Smart Routing nhưng
   KHÔNG in prompt; cả hai bản là prompt của đồ án.
+- `build_classification_prompt` + `build_metadata_given_class_prompt`: chế độ TÁCH LỜI GỌI (opt-in,
+  `agent.split_classification`): lượt 1 chỉ hỏi `chart_type` + `annotation_type` (JSON rất ngắn), lượt 2 trích
+  phần metadata còn lại với hai giá trị đã biết (không còn phải ghi lại hai khóa đó).
 - `METADATA_DEFAULTS`: giá trị mặc định khi model bỏ sót khóa.
 
 Usage:
@@ -78,8 +81,8 @@ CHART_TYPE_LABELS_VI: tuple[tuple[str, str], ...] = (
     ("line", "một hay nhiều đường nối các điểm theo trục hoành có thứ tự, KHÔNG tô màu vùng bên dưới."),
     ("area", "đường có TÔ KÍN vùng bên dưới, vùng liền mạch theo trục hoành (có thể xếp chồng nhiều lớp)."),
     ("pie", "hình tròn chia thành các miếng. Vành khuyên (donut, RỖNG ở giữa, có thể nhiều vòng) cũng ghi pie."),
-    ("rose", "hoa hồng (Nightingale): các múi quạt có GÓC BẰNG NHAU lấp từ tâm ra ngoài, mỗi múi có bán kính khác nhau. Cột cực (các thanh cong đồng tâm) cũng ghi rose."),
-    ("radar", "mạng nhện: nhiều trục tỏa ra từ một tâm, giá trị trên mỗi trục nối thành ĐA GIÁC (có thể tô màu)."),
+    ("rose", "hoa hồng (Nightingale) / hoa gió: các MÚI QUẠT hoặc thanh cong TÔ ĐẶC (có thể xếp chồng nhiều màu) tỏa từ tâm ra ngoài, mỗi múi có bán kính khác nhau; lưới nền là các VÒNG TRÒN đồng tâm, thường có nhãn hướng (N, E, S, W) hoặc độ; KHÔNG có đường nối các múi."),
+    ("radar", "mạng nhện: nhiều trục tỏa ra từ một tâm, lưới nền là các ĐA GIÁC đồng tâm; giá trị của mỗi chuỗi trên các trục được NỐI bằng một đường (liền hoặc đứt nét, có thể có điểm đánh dấu, có thể tô màu), nhiều chuỗi chồng lên nhau là bình thường."),
     ("box", "box plot: hộp có trung vị, râu và điểm ngoại lai."),
     ("scatter", "phân tán: các điểm rời đặt theo hai trục số, các điểm cùng cỡ."),
     ("bubble", "phân tán, mỗi điểm là hình tròn có kích thước thay đổi."),
@@ -94,7 +97,7 @@ CHART_TYPE_OTHER_LABEL_VI = "other"
 CHART_TYPE_CONFUSIONS_VI: tuple[str, ...] = (
     "area và bar_stacked: biên trên của mỗi lớp area là đường gấp khúc/lượn nối các mốc liên tiếp trên trục hoành, vùng tô liền mạch, không khe hở; bar_stacked là các khối chữ nhật tách nhau bởi khe hở.",
     "area và line: có tô vùng bên dưới đường thì là area. Chỉ có dải/ô màu đánh dấu giai đoạn (không phải vùng dưới đường) thì vẫn là line.",
-    "radar và rose: radar nối giá trị trên các trục thành đa giác (đường, có thể tô); rose là các múi quạt rời nhau có bán kính khác nhau.",
+    "radar và rose: có ĐƯỜNG nối giá trị giữa các trục (kể cả đường đứt nét) thì là radar, dù lưới nền là đa giác; rose không có đường nối, chỉ có các múi quạt/thanh cong tô đặc trên lưới vòng tròn.",
     "bar_vertical và bar_horizontal: thanh mọc lên từ trục hoành thì là bar_vertical; thanh nằm ngang, hạng mục ở trục tung thì là bar_horizontal.",
     "line, bar_vertical và combination: có CẢ cột lẫn đường (hoặc hai kiểu mark khác nhau) thì ghi combination, kể cả khi chỉ thấy một trục tung; toàn cột thì là bar_vertical; toàn đường thì là line (nhiều đường trên cùng một trục vẫn là line).",
     "bar_horizontal và funnel: thanh ngang xếp giảm dần, các thanh chạm trục trái thì là bar_horizontal; các khối căn giữa và thu hẹp dần thì là funnel.",
@@ -219,3 +222,95 @@ def build_chart_type_prompt(lang: str = "en", with_vocabulary: bool = True) -> s
         return base.rstrip() + "\n\n" + render_chart_type_guide_vi() + "\n"
     hint = _VOCAB_HINT_EN.format(vocab=chart_type_vocabulary(lang))
     return base.rstrip() + "\n" + hint + "\n"
+
+
+# ----------------------------------------------------------------------------------------------
+# Chế độ tách lời gọi: lượt phân loại ngắn + lượt metadata đã biết loại/ký hiệu số
+# ----------------------------------------------------------------------------------------------
+_CLASSIFY_HEAD_VI = """Hướng dẫn:
+Bạn là mô hình ngôn ngữ thị giác. Hãy nhìn ảnh biểu đồ và xác định HAI thông tin, trả về MỘT đối tượng JSON có đúng hai khóa:
+- "chart_type": loại biểu đồ, chỉ ghi MỘT nhãn trong danh sách "Các loại biểu đồ" ở cuối.
+- "annotation_type": "annotated" hoặc "unannotated".
+  - "annotated": có CHỮ SỐ là giá trị dữ liệu in sát hoặc bên trong từng cột, điểm, miếng, múi, ô... của chính biểu đồ (heatmap có số trong ô cũng là annotated; ô treemap ghi cả giá trị thì là annotated).
+  - "unannotated": không in giá trị dữ liệu lên các phần tử đó. Số chỉ nằm trên trục, thang màu, chú giải, tiêu đề hoặc chú thích thì vẫn là unannotated; ô treemap chỉ ghi tên (không có số) cũng là unannotated.
+"""
+
+_CLASSIFY_TAIL_VI = 'Chỉ xuất đối tượng JSON, đúng dạng {"chart_type": "<nhãn>", "annotation_type": "annotated" hoặc "unannotated"}, không thêm khóa nào khác.'
+
+_CLASSIFY_PROMPT_EN = """Instruction:
+You are a vision-language model. Look at the chart image and return ONE JSON object with exactly two keys:
+- "chart_type": e.g., pie chart, multi-ring pie chart, bar chart, line chart, box plot, etc.
+- "annotation_type": "annotated" if the data values are written as numbers directly on or next to each bar, point, slice, cell, etc.; "unannotated" otherwise (numbers only on axes, color bars, legends, titles or notes do not count).
+Only output the JSON object, e.g. {"chart_type": "line chart", "annotation_type": "unannotated"}.
+"""
+
+_ANNOT_DESC_VI = {
+    "annotated": "giá trị số được in trực tiếp trên biểu đồ",
+    "unannotated": "không in giá trị số trên các phần tử biểu đồ",
+}
+
+_GIVEN_CLASS_VI = """Hướng dẫn:
+Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ phân tích ảnh biểu đồ dữ liệu.
+Đã biết: loại biểu đồ = {chart_type}; ký hiệu số = {annotation_type} ({annotation_desc}). KHÔNG ghi lại hai thông tin này.
+Hãy trích xuất các thông tin còn lại dưới dạng MỘT đối tượng JSON với đúng các khóa dưới đây, không thêm khóa nào khác.
+
+- "title": tiêu đề chính xác như hiển thị (giữ nguyên ngôn ngữ trên ảnh).
+- "legend": danh sách chuỗi tên các mục chú giải (giữ nguyên chữ trên ảnh, không dùng dict), tối đa 15 mục.
+- "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
+- "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
+- "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
+- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách.
+- "visual_description": MỘT câu ngắn (tối đa 30 từ) tóm tắt cấu trúc trực quan của biểu đồ.
+Chỉ xuất đối tượng JSON.
+"""
+
+_GIVEN_CLASS_EN = """Instruction:
+You are a vision-language model tasked with analyzing a data visualization chart image.
+Already known: chart type = {chart_type}; annotation type = {annotation_type}. Do NOT repeat these two.
+Extract and return the remaining information as a JSON dictionary using exactly the keys below, with no extra keys.
+
+- "title": Exact chart title as shown.
+- "legend": List of strings, all legend entries (at most 15).
+- "highlevel_legend_categories" and "finegrained_legend_subcategories": If the chart shows category hierarchy, list both, even if names overlap.
+- "legend_embedded": true if legend is within the chart; false if outside.
+- "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": Axis labels (strings). May be empty.
+- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": Tick values (List, at most 20 each). May be empty.
+- "visual_description": One short sentence (at most 30 words) summarizing the chart's visual structure.
+Only output the JSON object.
+"""
+
+
+def build_classification_prompt(lang: str = "en", with_vocabulary: bool = True) -> str:
+    """Dựng prompt phân loại ngắn: chỉ hỏi `chart_type` và `annotation_type` (chế độ tách lời gọi).
+
+    Args:
+        lang: "en" | "vi".
+        with_vocabulary: Nối danh sách nhãn loại biểu đồ (như prompt metadata).
+
+    Returns:
+        Prompt hoàn chỉnh.
+    """
+    if lang == "vi":
+        if not with_vocabulary:
+            return _CLASSIFY_HEAD_VI + _CLASSIFY_TAIL_VI + "\n"
+        return _CLASSIFY_HEAD_VI + "\n" + render_chart_type_guide_vi() + "\n" + _CLASSIFY_TAIL_VI + "\n"
+    if not with_vocabulary:
+        return _CLASSIFY_PROMPT_EN
+    return _CLASSIFY_PROMPT_EN.rstrip() + "\n" + _VOCAB_HINT_EN.format(vocab=chart_type_vocabulary(lang)) + "\n"
+
+
+def build_metadata_given_class_prompt(lang: str, chart_type: str, annotation_type: str) -> str:
+    """Dựng prompt metadata cho lượt 2 của chế độ tách lời gọi (đã biết loại và ký hiệu số).
+
+    Args:
+        lang: "en" | "vi".
+        chart_type: Loại biểu đồ đã xác định ở lượt 1 (nguyên văn model ghi).
+        annotation_type: "annotated" | "unannotated".
+
+    Returns:
+        Prompt hoàn chỉnh (không yêu cầu ghi lại `chart_type`/`annotation_type`).
+    """
+    ann = "annotated" if str(annotation_type).strip().lower().startswith("annot") else "unannotated"
+    if lang == "vi":
+        return _GIVEN_CLASS_VI.format(chart_type=chart_type, annotation_type=ann, annotation_desc=_ANNOT_DESC_VI[ann])
+    return _GIVEN_CLASS_EN.format(chart_type=chart_type, annotation_type=ann)

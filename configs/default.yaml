@@ -39,6 +39,9 @@ agent:
   use_few_shot_icl: true              # tắt = không chèn ví dụ ICL theo loại biểu đồ
   # Phân loại câu hỏi numeric/qualitative: "llm" (paper) hoặc "rule" (luật từ khóa, nhanh, không tốn lượt gọi)
   question_classifier: llm
+  # Tách lời gọi metadata: lượt 1 chỉ hỏi chart_type + annotation_type (JSON ngắn, ít lỗi lặp/cắt cụt), lượt 2 trích
+  # phần còn lại với hai giá trị đã biết. Thêm một lượt gọi ngắn; mặc định tắt (một lượt metadata như paper).
+  split_classification: false
   # Định nghĩa tool đưa vào prompt: "full" (toàn bộ N.1.2) hoặc "relevant" (chỉ tool hợp loại biểu đồ + universal)
   tool_definitions: full
   include_chart_type_guide: true      # chèn mô tả loại biểu đồ (src/prompts/chart_types.py) vào prompt

@@ -159,6 +159,8 @@ class ChartOrchestrator:
         question_classifier: str = "llm",
         image_max_side: int | None = None,
         metadata_max_tokens: int = 768,
+        split_classification: bool = False,
+        classify_max_tokens: int = 96,
     ):
         """Khởi tạo orchestrator.
 
@@ -168,6 +170,10 @@ class ChartOrchestrator:
             question_classifier: "llm" (paper) | "rule".
             image_max_side: Thu nhỏ ảnh trước khi gửi (None = giữ nguyên; Qwen tự giới hạn max_pixels).
             metadata_max_tokens: Số token tối đa cho JSON metadata.
+            split_classification: True = tách lời gọi: lượt 1 chỉ hỏi chart_type + annotation_type (JSON rất ngắn),
+                lượt 2 trích metadata còn lại với hai giá trị đã biết. Lượt 1 không dùng được thì lùi về một lượt
+                metadata đầy đủ như mặc định. Tắt = hành vi gốc (một lượt metadata).
+            classify_max_tokens: Số token tối đa của lượt phân loại ngắn.
         """
         self.mllm = mllm
         self.lang = lang
@@ -175,6 +181,8 @@ class ChartOrchestrator:
         self.question_classifier = question_classifier
         self.image_max_side = image_max_side
         self.metadata_max_tokens = metadata_max_tokens
+        self.split_classification = split_classification
+        self.classify_max_tokens = classify_max_tokens
 
     def extract_metadata(self, chart_image: Image.Image, trace: TraceRecorder | None = None) -> dict[str, Any]:
         """Trích metadata biểu đồ (N.1.3).
@@ -187,21 +195,30 @@ class ChartOrchestrator:
             Metadata đã chuẩn hóa.
         """
         img = resize_for_mllm(chart_image, self.image_max_side)
+        split_info: dict[str, Any] | None = None
+        known: dict[str, str] | None = None
+        if self.split_classification:
+            known, split_info = self._classify(img, trace)
+        prompt_text = self.prompts.metadata_extraction
+        if known is not None:  # lượt 2: đã biết loại và ký hiệu số, không bắt model ghi lại
+            prompt_text = self.prompts.metadata_given_class(known["chart_type"], known["annotation_type"])
         resp = traced_generate(
             self.mllm,
-            [MultimodalMessage(role="user", text=self.prompts.metadata_extraction, images=[img])],
+            [MultimodalMessage(role="user", text=prompt_text, images=[img])],
             purpose="metadata",
             trace=trace,
             max_tokens=self.metadata_max_tokens,
         )
         parsed = parse_json_object(resp)
         json_ok = parsed is not None  # ghi theo JSON gốc, không đổi sau khi vớt/gộp chart_type
+        if known is not None:  # hai giá trị của lượt 1 là nguồn chính; JSON lượt 2 chỉ bổ sung phần còn lại
+            parsed = {**(parsed or {}), **known}
         # JSON hỏng (thường do bị cắt ở max_tokens): vớt chart_type/annotation_type đã viết xong ở đầu phản hồi,
         # tránh vừa gọi lại tốn thời gian vừa để annotation_type rơi về mặc định "unannotated"
         salvaged: dict[str, str] = {}
         if not json_ok:
             salvaged = salvage_json_string_fields(resp)
-            parsed = dict(salvaged) or None
+            parsed = ({**salvaged, **known} if known is not None else dict(salvaged)) or None  # lượt 1 ưu tiên hơn
         # Vẫn thiếu chart_type: hỏi lại MỘT lần chỉ riêng chart_type rồi gộp vào thông tin đã có
         retry = None
         if not str((parsed or {}).get("chart_type") or "").strip():
@@ -210,8 +227,42 @@ class ChartOrchestrator:
                 parsed = {**(parsed or {}), "chart_type": retry["chart_type"]}
         metadata = normalize_metadata(parsed)
         if trace is not None:
-            trace.stage("metadata", parse_ok=json_ok, salvaged=sorted(salvaged), chart_type_retry=retry, metadata=metadata)
+            extra = {"split": True, **split_info} if split_info is not None else {}
+            trace.stage("metadata", parse_ok=json_ok, salvaged=sorted(salvaged), chart_type_retry=retry, metadata=metadata, **extra)
         return metadata
+
+    def _classify(self, img: Image.Image, trace: TraceRecorder | None) -> tuple[dict[str, str] | None, dict[str, Any]]:
+        """Lượt phân loại ngắn (chế độ tách lời gọi): chỉ hỏi `chart_type` và `annotation_type`.
+
+        Args:
+            img: Ảnh biểu đồ (đã thu nhỏ).
+            trace: Bộ ghi vết.
+
+        Returns:
+            (known, info). `known` = {"chart_type", "annotation_type"} nếu lấy được CẢ HAI (từ JSON hoặc vớt từ JSON
+            hỏng), ngược lại None để `extract_metadata` lùi về một lượt metadata đầy đủ. `info` ghi vào trace:
+            classify_raw, classify_parse_ok, classify_fallback.
+        """
+        prompt = self.prompts.classify
+        info: dict[str, Any] = {"classify_raw": "", "classify_parse_ok": False, "classify_fallback": False}
+        if not prompt or self.prompts.metadata_given_class is None:
+            info["classify_fallback"] = True
+            return None, info
+        try:
+            resp = traced_generate(self.mllm, [MultimodalMessage(role="user", text=prompt, images=[img])],
+                                   purpose="classify", trace=trace, max_tokens=self.classify_max_tokens)
+        except Exception as exc:  # noqa: BLE001 - lượt phụ không được làm hỏng cả mẫu
+            info.update(classify_fallback=True, classify_error=f"{type(exc).__name__}: {exc}"[:200])
+            return None, info
+        info["classify_raw"] = resp[:300]
+        obj = parse_json_object(resp)
+        info["classify_parse_ok"] = obj is not None
+        fields = {k: str(v).strip() for k, v in (obj or salvage_json_string_fields(resp)).items()
+                  if k in ("chart_type", "annotation_type") and isinstance(v, str) and str(v).strip()}
+        if "chart_type" in fields and "annotation_type" in fields:
+            return fields, info
+        info["classify_fallback"] = True
+        return None, info
 
     def _ask_chart_type(self, img: Image.Image, trace: TraceRecorder | None) -> dict[str, Any]:
         """Gọi lại MLLM một lần, chỉ hỏi `chart_type` (không thử lại nếu vẫn thất bại).

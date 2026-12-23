@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from src.evaluation.metrics import is_answer_correct
+from src.evaluation.vichartx import question_intent
 
 
 def load_predictions(path: str | Path) -> list[dict[str, Any]]:
@@ -103,7 +104,8 @@ def compare_systems(
     by_id = {name: {r["sample_id"]: r for r in rows} for name, rows in systems.items()}
     common = sorted(set.intersection(*(set(d) for d in by_id.values()))) if by_id else []
     flags = {
-        name: [is_answer_correct(d[sid].get("prediction"), d[sid].get("label"), tolerance, lang=d[sid].get("lang"))[0] for sid in common]
+        name: [is_answer_correct(d[sid].get("prediction"), d[sid].get("label"), tolerance, lang=d[sid].get("lang"),
+                                 intent=question_intent(sid))[0] for sid in common]
         for name, d in by_id.items()
     }
     overall = []

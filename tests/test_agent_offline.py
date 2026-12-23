@@ -193,3 +193,83 @@ def test_stall_watch_warns_repeatedly_then_stops() -> None:
     assert n_stop >= 2 and n_after == n_stop
     assert "test_stall_watch_warns_repeatedly_then_stops" in out.getvalue()  # stack của luồng chính (đang ngủ trong test)
     assert "mau_tat" not in out.getvalue()
+
+
+def _split_orch(replies: list[str]):
+    """Orchestrator bật tách lời gọi + MLLM giả."""
+    from src.agent.orchestrator import ChartOrchestrator
+
+    mllm = ScriptedMLLM(replies)
+    return ChartOrchestrator(mllm, lang="vi", split_classification=True), mllm
+
+
+def test_split_classification_two_calls_and_merge() -> None:
+    """Bật tách lời gọi: lượt 1 chỉ phân loại, lượt 2 biết sẵn loại/ký hiệu số; metadata gộp đủ."""
+    from src.agent.trace import TraceRecorder
+
+    orch, mllm = _split_orch([
+        '{"chart_type": "radar", "annotation_type": "unannotated"}',
+        '{"title": "Điểm PII", "legend": ["A", "B"], "x_axis_tickers": ["1", "2"], "visual_description": "Mạng nhện"}',
+    ])
+    trace = TraceRecorder("t", None, echo=False)
+    meta = orch.extract_metadata(IMG, trace)
+    assert len(mllm.calls) == 2
+    first, second = mllm.calls[0][0].text, mllm.calls[1][0].text
+    assert "legend" not in first and "annotation_type" in first and len(mllm.calls[0][0].images) == 1
+    assert "radar" in second and "unannotated" in second and "KHÔNG ghi lại" in second
+    assert meta["chart_type_canonical"] == "radar" and meta["annotation_type"] == "unannotated"
+    assert meta["title"] == "Điểm PII" and meta["legend"] == ["A", "B"]
+    stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
+    assert stage["split"] is True and stage["classify_parse_ok"] is True and stage["classify_fallback"] is False
+    assert [c["purpose"] for c in trace.data["mllm_calls"]] == ["classify", "metadata"]
+
+
+def test_split_classification_known_values_win_and_broken_second_json() -> None:
+    """Lượt 2 hỏng (bị cắt) hoặc ghi lại khóa khác: loại/ký hiệu số của lượt 1 vẫn được giữ, không hỏi lại."""
+    orch, mllm = _split_orch(['{"chart_type": "pie", "annotation_type": "annotated"}',
+                              '{"chart_type": "bar_vertical", "annotation_type": "unannotated", "title": "X", "legend": ["A", "B'])
+    meta = orch.extract_metadata(IMG)
+    assert len(mllm.calls) == 2
+    assert meta["chart_type_canonical"] == "pie" and meta["annotation_type"] == "annotated"
+    orch, mllm = _split_orch(['```json\n{"chart_type": "box", "annotation_type": "annotated", "annotated": [1, 2, 3, 4',
+                              '{"title": "T"}'])
+    meta = orch.extract_metadata(IMG)
+    assert len(mllm.calls) == 2 and meta["chart_type_canonical"] == "box" and meta["annotation_type"] == "annotated"
+
+
+def test_split_classification_falls_back_when_classify_unusable() -> None:
+    """Lượt 1 thiếu annotation_type: lùi về đường cũ (một lượt metadata đầy đủ), không mất mẫu."""
+    from src.agent.trace import TraceRecorder
+
+    orch, mllm = _split_orch([
+        '{"chart_type": "line"}',
+        '{"chart_type": "line chart", "annotation_type": "annotated", "title": "Doanh thu"}',
+    ])
+    trace = TraceRecorder("t", None, echo=False)
+    meta = orch.extract_metadata(IMG, trace)
+    assert len(mllm.calls) == 2
+    assert "legend" in mllm.calls[1][0].text and "KHÔNG ghi lại" not in mllm.calls[1][0].text  # prompt đầy đủ
+    assert meta["chart_type_canonical"] == "line" and meta["annotation_type"] == "annotated" and meta["title"] == "Doanh thu"
+    stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
+    assert stage["split"] is True and stage["classify_fallback"] is True
+
+
+def test_split_classification_off_keeps_single_call() -> None:
+    """Cờ tắt (mặc định): một lượt metadata, không có khóa split trong trace."""
+    from src.agent.trace import TraceRecorder
+
+    orch, mllm = _orch(['{"chart_type": "pie", "annotation_type": "annotated"}'])
+    assert orch.split_classification is False
+    trace = TraceRecorder("t", None, echo=False)
+    orch.extract_metadata(IMG, trace)
+    assert len(mllm.calls) == 1
+    assert "split" not in next(s for s in trace.data["stages"] if s["name"] == "metadata")
+
+
+def test_split_classification_config_reaches_orchestrator() -> None:
+    """`agent.split_classification` đi từ cấu hình vào ChartOrchestrator của ChartAgent."""
+    from src.agent.chart_agent import ChartAgent, ChartAgentConfig
+
+    cfg = ChartAgentConfig.from_dict({"split_classification": True, "lang": "vi"})
+    assert ChartAgent(ScriptedMLLM([]), config=cfg).orchestrator.split_classification is True
+    assert ChartAgent(ScriptedMLLM([]), config=ChartAgentConfig()).orchestrator.split_classification is False

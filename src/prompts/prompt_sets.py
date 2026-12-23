@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Callable
 
 from src.prompts import agent_prompt as ap
 from src.prompts import metadata_prompt as mp
@@ -36,6 +37,8 @@ class PromptSet:
         react_force_answer: Như trên cho ReAct (ablation).
         react_obs_no_action: Quan sát ReAct khi không có Action.
         chart_type_only: Prompt chỉ hỏi `chart_type` (gọi lại một lần khi JSON metadata thiếu trường này).
+        classify: Prompt phân loại ngắn (chỉ `chart_type` + `annotation_type`), dùng khi bật tách lời gọi.
+        metadata_given_class: Hàm `(chart_type, annotation_type) -> prompt` metadata cho lượt 2 của chế độ tách lời gọi.
     """
 
     lang: str
@@ -47,6 +50,8 @@ class PromptSet:
     react_force_answer: str
     react_obs_no_action: str
     chart_type_only: str = ""
+    classify: str = ""
+    metadata_given_class: Callable[[str, str], str] | None = None
 
     @property
     def baseline_zeroshot(self) -> str:
@@ -142,6 +147,8 @@ _PROMPT_SETS = {
         react_force_answer=rp.REACT_FORCE_ANSWER_EN,
         react_obs_no_action=rp.REACT_OBS_NO_ACTION_EN,
         chart_type_only=mp.build_chart_type_prompt("en"),
+        classify=mp.build_classification_prompt("en"),
+        metadata_given_class=lambda ct, an: mp.build_metadata_given_class_prompt("en", ct, an),
     ),
     "vi": PromptSet(
         lang="vi",
@@ -153,6 +160,8 @@ _PROMPT_SETS = {
         react_force_answer=rp.REACT_FORCE_ANSWER_VI,
         react_obs_no_action=rp.REACT_OBS_NO_ACTION_VI,
         chart_type_only=mp.build_chart_type_prompt("vi"),
+        classify=mp.build_classification_prompt("vi"),
+        metadata_given_class=lambda ct, an: mp.build_metadata_given_class_prompt("vi", ct, an),
     ),
 }
 

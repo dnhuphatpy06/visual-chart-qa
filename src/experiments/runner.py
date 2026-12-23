@@ -36,6 +36,7 @@ from src.config import load_project_config, resolve_path
 from src.data.chartqa_vn import ChartQASample
 from src.data.sampling import load_manifest
 from src.evaluation.metrics import evaluate_predictions, is_answer_correct
+from src.evaluation.vichartx import question_intent
 from src.evaluation.trajectory_stats import load_traces, trajectory_summary
 from src.experiments.registry import build_system, exp_model_key, experiment_config, get_experiment, get_mllm
 from src.prompts import get_prompts
@@ -289,7 +290,7 @@ def run_experiment(
             out = SystemOutput(answer="", route="error", termination="error", error=f"{type(exc).__name__}: {exc}"[:800])
         finally:
             watch.stop()
-        ok, atype = is_answer_correct(out.answer, s.label, tol, lang=s.lang)
+        ok, atype = is_answer_correct(out.answer, s.label, tol, lang=s.lang, intent=question_intent(s.sample_id))
         rec = {
             **{k: v for k, v in s.to_dict().items() if k != "extra"},
             **out.to_record(),
