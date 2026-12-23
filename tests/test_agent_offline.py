@@ -109,15 +109,38 @@ def _orch(replies: list[str]):
 
 
 def test_metadata_retry_chart_type_when_json_broken() -> None:
-    """JSON hỏng (legend trộn dict/list): hỏi lại đúng một lần chỉ chart_type, rồi gộp vào metadata."""
-    broken = '```json\n{"chart_type": "treemap", "legend": {"A": "16%", "B", "C"}, "annotation_type": "annotated"}\n```'
+    """JSON hỏng và không vớt được chart_type: hỏi lại đúng một lần chỉ chart_type, rồi gộp vào metadata."""
+    broken = '```json\n{"title": "X", "legend": {"A": "16%", "B", "C"}, "annotation_type": "annotated"}\n```'
     orch, mllm = _orch([broken, '{"chart_type": "treemap"}'])
     meta = orch.extract_metadata(IMG)
     assert len(mllm.calls) == 2
     assert meta["chart_type"] == "treemap" and meta["chart_type_canonical"] == "treemap"
+    assert meta["annotation_type"] == "annotated"  # vớt từ JSON hỏng, không rơi về mặc định
     # lượt gọi lại chỉ có prompt chart_type, kèm ảnh
     assert "chart_type" in mllm.calls[1][0].text and len(mllm.calls[1][0].images) == 1
     assert "legend" not in mllm.calls[1][0].text
+
+
+def test_metadata_salvage_truncated_json_without_retry() -> None:
+    """JSON bị cắt giữa legend nhưng chart_type/annotation_type đã viết xong: vớt được, không gọi lại."""
+    from src.agent.trace import TraceRecorder
+
+    truncated = '{"chart_type": "area", "annotation_type": "annotated", "title": "Doanh thu", "legend": ["Hà Nội", "Đà Nẵ'
+    orch, mllm = _orch([truncated])
+    trace = TraceRecorder("t", None, echo=False)
+    meta = orch.extract_metadata(IMG, trace)
+    assert len(mllm.calls) == 1
+    assert meta["chart_type_canonical"] == "area" and meta["annotation_type"] == "annotated"
+    stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
+    assert stage["parse_ok"] is False and stage["salvaged"] == ["annotation_type", "chart_type"]
+    assert stage["chart_type_retry"] is None
+
+
+def test_metadata_salvage_ignores_unclosed_value() -> None:
+    """Giá trị chart_type bị cắt dở (chưa đóng nháy) thì không vớt, mà hỏi lại."""
+    orch, mllm = _orch(['{"chart_type": "stack', '{"chart_type": "stacked bar"}'])
+    meta = orch.extract_metadata(IMG)
+    assert len(mllm.calls) == 2 and meta["chart_type_canonical"] == "bar_stacked"
 
 
 def test_metadata_retry_merges_existing_fields() -> None:

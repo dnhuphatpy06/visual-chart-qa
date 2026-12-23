@@ -32,7 +32,7 @@ from src.agent.llm_utils import resize_for_mllm, traced_generate
 from src.agent.trace import TraceRecorder
 from src.mllm.base import BaseMLLM, MultimodalMessage
 from src.prompts import get_prompts
-from src.prompts.answer_parsing import parse_json_object
+from src.prompts.answer_parsing import parse_json_object, salvage_json_string_fields
 from src.prompts.chart_types import canonicalize_chart_type, chart_family
 from src.prompts.metadata_prompt import METADATA_DEFAULTS
 
@@ -195,8 +195,14 @@ class ChartOrchestrator:
             max_tokens=self.metadata_max_tokens,
         )
         parsed = parse_json_object(resp)
-        json_ok = parsed is not None  # ghi theo JSON gốc, không đổi sau khi gộp chart_type
-        # JSON hỏng hoặc thiếu chart_type: hỏi lại MỘT lần chỉ riêng chart_type rồi gộp vào thông tin đã có
+        json_ok = parsed is not None  # ghi theo JSON gốc, không đổi sau khi vớt/gộp chart_type
+        # JSON hỏng (thường do bị cắt ở max_tokens): vớt chart_type/annotation_type đã viết xong ở đầu phản hồi,
+        # tránh vừa gọi lại tốn thời gian vừa để annotation_type rơi về mặc định "unannotated"
+        salvaged: dict[str, str] = {}
+        if not json_ok:
+            salvaged = salvage_json_string_fields(resp)
+            parsed = dict(salvaged) or None
+        # Vẫn thiếu chart_type: hỏi lại MỘT lần chỉ riêng chart_type rồi gộp vào thông tin đã có
         retry = None
         if not str((parsed or {}).get("chart_type") or "").strip():
             retry = self._ask_chart_type(img, trace)
@@ -204,7 +210,7 @@ class ChartOrchestrator:
                 parsed = {**(parsed or {}), "chart_type": retry["chart_type"]}
         metadata = normalize_metadata(parsed)
         if trace is not None:
-            trace.stage("metadata", parse_ok=json_ok, chart_type_retry=retry, metadata=metadata)
+            trace.stage("metadata", parse_ok=json_ok, salvaged=sorted(salvaged), chart_type_retry=retry, metadata=metadata)
         return metadata
 
     def _ask_chart_type(self, img: Image.Image, trace: TraceRecorder | None) -> dict[str, Any]:

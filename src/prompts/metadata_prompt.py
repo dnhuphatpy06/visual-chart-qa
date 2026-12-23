@@ -66,42 +66,43 @@ CHART_TYPE_ONLY_PROMPT_VI = """Hãy nhìn ảnh biểu đồ và xác định lo
 Chỉ trả về một đối tượng JSON với đúng một khóa: {"chart_type": "<loại biểu đồ>"}.
 """
 
-# Nhãn loại biểu đồ cho prompt tiếng Việt: (nhãn model ghi, khóa chuẩn trong chart_types.py, dấu hiệu nhận dạng).
-# Tên nhãn là tiếng Anh ngắn (không kèm chữ "biểu đồ"); `canonicalize_chart_type` đã nhận các nhãn này
-# (tests/test_agent_offline.py kiểm từng nhãn). Prompt metadata và prompt gọi lại chart_type cùng dùng khối này.
-CHART_TYPE_LABELS_VI: tuple[tuple[str, str, str], ...] = (
-    ("bar", "bar_vertical", "các cột/thanh chữ nhật 2D RỜI NHAU (có khe hở), đứng hoặc ngang, một trục giá trị; cột nhóm đặt nhiều thanh cạnh nhau."),
-    ("stacked bar", "bar_stacked", "như bar nhưng mỗi cột chia thành các đoạn màu xếp chồng lên nhau (kể cả chồng 100%)."),
-    ("line", "line", "một hay nhiều đường nối các điểm theo trục hoành có thứ tự, KHÔNG tô màu vùng bên dưới."),
-    ("area", "area", "đường có TÔ KÍN vùng bên dưới, vùng liền mạch theo trục hoành (có thể xếp chồng nhiều lớp)."),
-    ("pie", "pie", "hình tròn đầy chia thành các miếng, KHÔNG có lỗ ở giữa."),
-    ("ring", "ring", "vành khuyên (donut), RỖNG ở giữa, có thể nhiều vòng."),
-    ("rose", "rose", "hoa hồng (Nightingale): các múi quạt có GÓC BẰNG NHAU lấp từ tâm ra ngoài, mỗi múi có bán kính khác nhau."),
-    ("radar", "radar", "mạng nhện: nhiều trục tỏa ra từ một tâm, giá trị trên mỗi trục nối thành ĐA GIÁC (có thể tô màu)."),
-    ("3D bar", "bar_3d", "cột vẽ phối cảnh 3D (có chiều sâu/trục z)."),
-    ("box", "box", "box plot: hộp có trung vị, râu và điểm ngoại lai."),
-    ("bubble", "bubble", "phân tán, mỗi điểm là hình tròn có kích thước thay đổi."),
-    ("candlestick", "candlestick", "nến tài chính (thân nến + bấc: mở/cao/thấp/đóng) theo trục thời gian."),
-    ("funnel", "funnel", "phễu, các khối ngang xếp chồng theo chiều dọc, căn giữa và thu hẹp dần."),
-    ("heatmap", "heatmap", "lưới ô vuông tô màu theo giá trị, hai trục đều là hạng mục, thường có số trong ô và thanh thang màu; KHÔNG có cột hay đường."),
-    ("histogram", "histogram", "các cột LIỀN SÁT, không khe hở, trục hoành ghi các khoảng giá trị liên tục (vd 0-10, 10-20); phân phối tần suất."),
-    ("multi-axes", "combination", "nhiều chuỗi (thường cột + đường) với từ hai trục tung có thang số khác nhau trở lên."),
-    ("treemap", "treemap", "các hình chữ nhật lồng nhau lát kín khung, diện tích tỷ lệ giá trị, KHÔNG có trục tọa độ."),
+# Nhãn loại biểu đồ cho prompt tiếng Việt: (khóa chuẩn trong chart_types.py, dấu hiệu nhận dạng).
+# Nhãn model ghi CHÍNH LÀ khóa chuẩn (bar_vertical, bar_stacked, combination...), nên không cần bước đổi tên;
+# `canonicalize_chart_type` vẫn chạy làm lưới an toàn (model ghi "bar vertical", "biểu đồ pie"...).
+# Mỗi khóa là một lớp routing: các loại cùng nhóm tool và cùng ICL (histogram, bar_3d, ring, radial_bar) được
+# gộp vào một khóa. Prompt metadata và prompt gọi lại chart_type cùng dùng khối này.
+CHART_TYPE_LABELS_VI: tuple[tuple[str, str], ...] = (
+    ("bar_vertical", "các cột chữ nhật ĐỨNG, RỜI NHAU (có khe hở), mọc từ trục hoành lên, một trục giá trị; cột nhóm đặt nhiều cột cạnh nhau. Cột 3D phối cảnh và histogram (cột liền sát, trục hoành ghi các khoảng giá trị) cũng ghi bar_vertical."),
+    ("bar_horizontal", "như bar_vertical nhưng các thanh NẰM NGANG: hạng mục ghi ở trục tung, độ dài thanh theo trục hoành."),
+    ("bar_stacked", "như bar_vertical (đứng hoặc ngang) nhưng mỗi cột chia thành các đoạn màu xếp chồng lên nhau (kể cả chồng 100%)."),
+    ("line", "một hay nhiều đường nối các điểm theo trục hoành có thứ tự, KHÔNG tô màu vùng bên dưới."),
+    ("area", "đường có TÔ KÍN vùng bên dưới, vùng liền mạch theo trục hoành (có thể xếp chồng nhiều lớp)."),
+    ("pie", "hình tròn chia thành các miếng. Vành khuyên (donut, RỖNG ở giữa, có thể nhiều vòng) cũng ghi pie."),
+    ("rose", "hoa hồng (Nightingale): các múi quạt có GÓC BẰNG NHAU lấp từ tâm ra ngoài, mỗi múi có bán kính khác nhau. Cột cực (các thanh cong đồng tâm) cũng ghi rose."),
+    ("radar", "mạng nhện: nhiều trục tỏa ra từ một tâm, giá trị trên mỗi trục nối thành ĐA GIÁC (có thể tô màu)."),
+    ("box", "box plot: hộp có trung vị, râu và điểm ngoại lai."),
+    ("scatter", "phân tán: các điểm rời đặt theo hai trục số, các điểm cùng cỡ."),
+    ("bubble", "phân tán, mỗi điểm là hình tròn có kích thước thay đổi."),
+    ("candlestick", "nến tài chính (thân nến + bấc: mở/cao/thấp/đóng) theo trục thời gian."),
+    ("funnel", "phễu, các khối ngang xếp chồng theo chiều dọc, căn giữa và thu hẹp dần."),
+    ("heatmap", "lưới ô vuông tô màu theo giá trị, hai trục đều là hạng mục, thường có số trong ô và thanh thang màu; KHÔNG có cột hay đường."),
+    ("combination", "kết hợp từ hai kiểu mark trở lên trên cùng trục hoành (vd cột + đường, đường + miền), hoặc có từ hai trục tung với thang số khác nhau; thường có trục tung thứ hai bên phải."),
+    ("treemap", "các hình chữ nhật lồng nhau lát kín khung, diện tích tỷ lệ giá trị, KHÔNG có trục tọa độ."),
 )
 CHART_TYPE_OTHER_LABEL_VI = "other"
 
 CHART_TYPE_CONFUSIONS_VI: tuple[str, ...] = (
-    "area và stacked bar: biên trên của mỗi lớp area là đường gấp khúc/lượn nối các mốc liên tiếp trên trục hoành, vùng tô liền mạch, không khe hở; stacked bar là các khối chữ nhật tách nhau bởi khe hở.",
+    "area và bar_stacked: biên trên của mỗi lớp area là đường gấp khúc/lượn nối các mốc liên tiếp trên trục hoành, vùng tô liền mạch, không khe hở; bar_stacked là các khối chữ nhật tách nhau bởi khe hở.",
     "area và line: có tô vùng bên dưới đường thì là area. Chỉ có dải/ô màu đánh dấu giai đoạn (không phải vùng dưới đường) thì vẫn là line.",
     "radar và rose: radar nối giá trị trên các trục thành đa giác (đường, có thể tô); rose là các múi quạt rời nhau có bán kính khác nhau.",
-    "bar và histogram: cột liền sát, trục hoành ghi khoảng liên tục thì là histogram; cột có khe hở, hạng mục rời rạc thì là bar.",
-    "bar và 3D bar: có phối cảnh 3D thì là 3D bar.",
-    "line, bar và multi-axes: nếu ảnh có CẢ cột lẫn đường thì không phải line; một trục tung thì là bar, chỉ ghi multi-axes khi thấy trục tung thứ hai có thang số riêng. Chỉ khi toàn đường thì mới là line (nhiều đường trên cùng một trục vẫn là line).",
-    "bar và funnel: thanh ngang xếp giảm dần, các thanh chạm trục trái thì là bar; các khối căn giữa và thu hẹp dần thì là funnel.",
-    "bar và heatmap: heatmap là LƯỚI ô tô màu theo giá trị (hai trục là hạng mục), không phải các cột.",
-    "bar và treemap: treemap không có trục tọa độ, các ô chữ nhật nhiều cỡ lát kín khung; có trục tọa độ thì không phải treemap.",
-    "pie và ring: có lỗ ở giữa thì là ring.",
-    "pie và rose: các múi có góc bằng nhau, chỉ bán kính khác nhau thì là rose.",
+    "bar_vertical và bar_horizontal: thanh mọc lên từ trục hoành thì là bar_vertical; thanh nằm ngang, hạng mục ở trục tung thì là bar_horizontal.",
+    "line, bar_vertical và combination: có CẢ cột lẫn đường (hoặc hai kiểu mark khác nhau) thì ghi combination, kể cả khi chỉ thấy một trục tung; toàn cột thì là bar_vertical; toàn đường thì là line (nhiều đường trên cùng một trục vẫn là line).",
+    "bar_horizontal và funnel: thanh ngang xếp giảm dần, các thanh chạm trục trái thì là bar_horizontal; các khối căn giữa và thu hẹp dần thì là funnel.",
+    "bar_vertical và heatmap: heatmap là LƯỚI ô tô màu theo giá trị (hai trục là hạng mục), không phải các cột; có thang màu ở bên cạnh.",
+    "bar_vertical và treemap: treemap không có trục tọa độ, các ô chữ nhật nhiều cỡ lát kín khung; có trục tọa độ thì không phải treemap.",
+    "heatmap và area: area là vùng tô liền dưới một đường theo trục hoành; heatmap là lưới ô vuông riêng rẽ.",
+    "pie và rose: các múi có góc bằng nhau, chỉ bán kính khác nhau thì là rose; các múi có góc khác nhau, cùng bán kính thì là pie.",
+    "scatter và line: các điểm rời, không nối bằng đường thì là scatter.",
     "box và candlestick: nhiều kỳ liên tiếp theo trục thời gian, mỗi kỳ có thân + bấc thì là candlestick; vài hộp theo nhóm có trung vị thì là box.",
 )
 
@@ -113,9 +114,9 @@ def render_chart_type_guide_vi() -> str:
         Chuỗi nhiều dòng, dùng chung cho prompt metadata và prompt gọi lại chart_type.
     """
     lines = ["Các loại biểu đồ và dấu hiệu nhận dạng (nhìn HÌNH DẠNG các phần tử, không dựa vào màu sắc):"]
-    lines += [f"- {label}: {cue}" for label, _key, cue in CHART_TYPE_LABELS_VI]
+    lines += [f"- {key}: {cue}" for key, cue in CHART_TYPE_LABELS_VI]
     lines.append(
-        "Biểu đồ thật nhưng ngoài các loại trên (scatter không có kích thước điểm, waterfall, gauge/đồng hồ, "
+        "Biểu đồ thật nhưng ngoài các loại trên (waterfall, gauge/đồng hồ, "
         f'sankey, gantt...) thì ghi "{CHART_TYPE_OTHER_LABEL_VI}".'
     )
     lines.append("")
@@ -123,17 +124,20 @@ def render_chart_type_guide_vi() -> str:
     lines += [f"- {c}" for c in CHART_TYPE_CONFUSIONS_VI]
     lines.append("")
     lines.append(
-        'Trường "chart_type" chỉ ghi đúng MỘT nhãn như trên (vd "bar", "stacked bar", "area"), không thêm chữ "biểu đồ".'
+        'Trường "chart_type" chỉ ghi đúng MỘT nhãn như trên (vd "bar_vertical", "bar_horizontal", "bar_stacked", "area"), '
+        'chép đúng nguyên văn tên nhãn (kể cả dấu gạch dưới), không dịch, không thêm chữ "biểu đồ".'
     )
     return "\n".join(lines)
 
 
 # Hai dòng của prompt gốc (paper) được thay khi dùng bản có nhãn: nhãn loại biểu đồ và legend gọn hơn
 _VI_CHART_TYPE_LINE_OLD = '- "chart_type": loại biểu đồ, vd biểu đồ tròn, biểu đồ tròn nhiều vòng, biểu đồ cột, biểu đồ đường, biểu đồ hộp...'
-_VI_CHART_TYPE_LINE_NEW = '- "chart_type": loại biểu đồ, chỉ ghi MỘT nhãn trong danh sách "Các loại biểu đồ" ở cuối (vd "bar", "area").'
+_VI_CHART_TYPE_LINE_NEW = '- "chart_type": loại biểu đồ, chỉ ghi MỘT nhãn trong danh sách "Các loại biểu đồ" ở cuối (vd "bar_vertical", "area").'
 _VI_LEGEND_LINE_OLD = '- "legend": danh sách hoặc dict mọi mục chú giải (giữ nguyên chữ trên ảnh).'
 _VI_LEGEND_LINE_NEW = '- "legend": danh sách chuỗi tên các mục chú giải (giữ nguyên chữ trên ảnh, không dùng dict), tối đa 15 mục.'
-_VI_OUTPUT_ORDER = 'Ghi "chart_type" và "annotation_type" ĐẦU TIÊN trong đối tượng JSON (phòng khi phản hồi bị cắt giữa chừng).'
+_VI_DESC_LINE_OLD = '- "visual_description": tóm tắt ngắn gọn cấu trúc trực quan của biểu đồ.'
+_VI_DESC_LINE_NEW = '- "visual_description": MỘT câu ngắn (tối đa 30 từ) tóm tắt cấu trúc trực quan của biểu đồ.'
+_VI_OUTPUT_ORDER ='Ghi "chart_type" và "annotation_type" ĐẦU TIÊN trong đối tượng JSON (phòng khi phản hồi bị cắt giữa chừng).'
 _VI_TAIL = "Chỉ xuất đối tượng JSON."
 
 _VOCAB_HINT_EN = 'For "chart_type", prefer one of: {vocab}.'
@@ -191,6 +195,7 @@ def build_metadata_prompt(lang: str = "en", with_vocabulary: bool = True) -> str
         return base
     if lang == "vi":
         head = base.replace(_VI_CHART_TYPE_LINE_OLD, _VI_CHART_TYPE_LINE_NEW).replace(_VI_LEGEND_LINE_OLD, _VI_LEGEND_LINE_NEW)
+        head = head.replace(_VI_DESC_LINE_OLD, _VI_DESC_LINE_NEW)
         head = head.rsplit(_VI_TAIL, 1)[0].rstrip()
         return head + "\n\n" + render_chart_type_guide_vi() + "\n" + _VI_OUTPUT_ORDER + "\n" + _VI_TAIL + "\n"
     hint = _VOCAB_HINT_EN.format(vocab=chart_type_vocabulary(lang))

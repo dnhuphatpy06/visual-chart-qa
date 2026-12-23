@@ -128,21 +128,32 @@ def test_toolsets() -> None:
 
 
 def test_vi_chart_type_labels_are_canonical_and_shared() -> None:
-    """Nhãn trong prompt VI chuẩn hóa đúng khóa; prompt metadata và prompt gọi lại chart_type dùng cùng nhãn."""
-    from src.prompts.chart_types import canonicalize_chart_type
+    """Nhãn trong prompt VI chính là khóa chuẩn; prompt metadata và prompt gọi lại chart_type dùng cùng nhãn."""
+    from src.prompts.chart_types import CHART_TYPES, canonicalize_chart_type, chart_family
     from src.prompts.metadata_prompt import (CHART_TYPE_LABELS_VI, CHART_TYPE_OTHER_LABEL_VI, METADATA_DEFAULTS,
                                              build_chart_type_prompt, build_metadata_prompt)
 
-    for label, key, _cue in CHART_TYPE_LABELS_VI:
-        assert canonicalize_chart_type(label) == key, (label, key)
-        # model đôi khi vẫn thêm chữ "biểu đồ" hoặc "chart": vẫn phải chuẩn hóa đúng
-        assert canonicalize_chart_type(f"biểu đồ {label}") == key, label
+    keys = [key for key, _cue in CHART_TYPE_LABELS_VI]
+    assert len(set(keys)) == len(keys)
+    for key in keys:
+        assert key in CHART_TYPES, key  # nhãn model ghi = khóa chuẩn, không qua bước đổi tên
+        assert canonicalize_chart_type(key) == key, key
+        # lưới an toàn: model đôi khi bỏ gạch dưới, thêm chữ "biểu đồ" hoặc viết hoa
+        assert canonicalize_chart_type(key.replace("_", " ")) == key, key
+        assert canonicalize_chart_type(f"biểu đồ {key}") == key, key
+        assert canonicalize_chart_type(key.upper()) == key, key
     assert canonicalize_chart_type(CHART_TYPE_OTHER_LABEL_VI) == "other"
 
+    # nhãn trong prompt = lớp routing: loại cùng nhóm tool và cùng ICL đã gộp, loại có ICL riêng thì tách
+    assert {"bar_horizontal", "bar_stacked", "scatter", "combination"} <= set(keys)
+    assert not set(keys) & {"histogram", "ring", "bar_3d", "radial_bar", "bar_percent_stacked"}
+    # model vẫn có thể tự ghi tên loại đã gộp: phải ra cùng họ (cùng tool) với nhãn gộp
+    assert chart_family("ring") == chart_family("pie") and chart_family("3D bar") == chart_family("bar_vertical")
+
     p1, retry = build_metadata_prompt("vi"), build_chart_type_prompt("vi")
-    for label, _key, cue in CHART_TYPE_LABELS_VI:
-        line = f"- {label}: {cue}"
-        assert line in p1 and line in retry, label
+    for key, cue in CHART_TYPE_LABELS_VI:
+        line = f"- {key}: {cue}"
+        assert line in p1 and line in retry, key
     assert "ưu tiên dùng một trong các tên" not in p1  # danh sách tên cũ không còn song song với nhãn mới
     for key in METADATA_DEFAULTS:  # đổi dòng chart_type/legend không được làm mất khóa nào của N.1.3
         assert f'"{key}"' in p1, key

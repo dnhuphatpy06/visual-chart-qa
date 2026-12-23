@@ -249,6 +249,26 @@ def parse_json_object(text: str | None) -> dict[str, Any] | None:
     return None
 
 
+def salvage_json_string_fields(text: str | None, keys: tuple[str, ...] = ("chart_type", "annotation_type")) -> dict[str, str]:
+    """Vớt các trường chuỗi ngắn từ JSON hỏng/bị cắt giữa chừng (vd hết max_tokens ở phần legend).
+
+    Chỉ nhận cặp `"khóa": "giá trị"` đã đóng nháy đầy đủ, nên một giá trị bị cắt dở sẽ không được lấy.
+
+    Args:
+        text: Phản hồi thô của model.
+        keys: Các khóa cần vớt.
+
+    Returns:
+        Dict khóa -> giá trị (chỉ gồm khóa tìm thấy, giá trị khác rỗng).
+    """
+    out: dict[str, str] = {}
+    for key in keys:
+        m = re.search(rf'"{re.escape(key)}"\s*:\s*"([^"\n]{{1,80}})"', text or "")
+        if m and m.group(1).strip():
+            out[key] = m.group(1).strip()
+    return out
+
+
 def parse_free_answer(response: str | None, style: str = "cot") -> str:
     """Tách đáp án từ phản hồi trả lời trực tiếp (baseline, đường direct/fallback của ChartAgent).
 
