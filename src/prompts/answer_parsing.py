@@ -30,6 +30,8 @@ _ANSWER_PATTERNS = (
     re.compile(r"Final\s+Answer\s*\**\s*:\s*(.+)", re.IGNORECASE),
     re.compile(r"My final answer is\s*:?\s*(.+)", re.IGNORECASE),
     re.compile(r"(?:^|\n)\s*Đáp án(?: cuối cùng)?\s*:\s*(.+)", re.IGNORECASE),
+    # Bản dịch của "My final answer is ..." (CoT VI)
+    re.compile(r"Đáp án cuối cùng của (?:tôi|mình) là\s*:?\s*(.+)", re.IGNORECASE),
 )
 _FALLBACK_RE = re.compile(r"(?:^|\n)\s*\**FALLBACK\**\s*:\s*(.*)", re.IGNORECASE)
 _PLACEHOLDER_RE = re.compile(r"^[<{\[]?\s*(your answer|answer here|answer|câu trả lời[^>}\]]*|đáp án[^>}\]]*)\s*[>}\]]?$", re.IGNORECASE)

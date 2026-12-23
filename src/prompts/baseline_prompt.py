@@ -2,7 +2,8 @@
 và mẫu truyền thẳng câu hỏi cho model chart-specific (ChartInstruct/ChartGemma).
 
 - Bản EN lấy nguyên văn Appendix N.2.1/N.2.2; CoT yêu cầu định dạng `My final answer is ...`.
-- Bản VI tự soạn, cùng ý nghĩa, dùng định dạng `ANSWER: ...` để parser tách đáp án.
+- Bản VI: zero-shot tự soạn (định dạng `ANSWER: ...`); CoT dịch sát từng câu từ bản EN, định dạng
+  `Đáp án cuối cùng của tôi là ...` (parser có pattern riêng trong answer_parsing.py).
 - `BASELINE_CHART_SPECIFIC`: model chart-specific được huấn luyện với câu hỏi trần, nên chỉ truyền
   `{query}`; khuôn dạng riêng của từng model (vd "<image>\\n Question: ... Answer:") nằm ở
   `prompt_template` trong configs/models.yaml.
@@ -25,13 +26,9 @@ Câu hỏi: {query}
 ANSWER: <câu trả lời ngắn gọn>
 """
 
-BASELINE_COT_VI = """Bạn là chuyên gia phân tích dữ liệu giàu kinh nghiệm đọc biểu đồ.
-Hãy phân tích ảnh biểu đồ theo từng bước:
-1. Xác định loại biểu đồ, tiêu đề, chú giải và thang đo các trục.
-2. Xác định chính xác phần tử dữ liệu liên quan đến câu hỏi.
-3. Đọc giá trị hoặc tính toán từng bước rõ ràng.
-4. Kết luận ở dòng cuối cùng theo đúng định dạng:
-ANSWER: <câu trả lời ngắn gọn>
+BASELINE_COT_VI = """Bạn là một nhà phân tích dữ liệu giỏi phân tích dữ liệu biểu đồ.
+Hãy phân tích biểu đồ của người dùng, quan sát kỹ, suy nghĩ từng bước và trả lời câu hỏi của người dùng.
+Đưa ra đáp án cuối cùng theo đúng định dạng: `Đáp án cuối cùng của tôi là {{đáp án}}'.
 
 Câu hỏi: {query}
 """
