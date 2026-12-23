@@ -38,12 +38,30 @@ VI_TO_EN_CANONICAL: dict[str, str] = {
     "grey": "gray", "increasing": "increase", "decreasing": "decrease",
 }
 
+_SCALE_WORDS_ANY: list[tuple[str, float]] = [
+    (r"(tỷ|tỉ|billions?|bn)", 1e9),
+    (r"(triệu|millions?|mn|mil|tr)", 1e6),
+    (r"(nghìn|ngàn|thousands?)", 1e3),
+]
+_SCALE_WORDS_END: list[tuple[str, float]] = [
+    (r"b", 1e9),
+    (r"m", 1e6),
+    (r"k", 1e3),
+]
 _SCALE_WORDS: list[tuple[str, float]] = [
     (r"(tỷ|tỉ|billions?|bn|b)", 1e9),
-    (r"(triệu|millions?|mn|mil|m)", 1e6),
+    (r"(triệu|millions?|mn|mil|tr|m)", 1e6),
     (r"(nghìn|ngàn|thousands?|k)", 1e3),
 ]
-_CURRENCY_RE = re.compile(r"[$€£¥₫₹]|\b(usd|vnd|eur|đồng|dollars?)\b", re.I)
+_CURRENCY_RE = re.compile(r"[$€£¥₫₹]|\b(usd|vnd|vnđ|eur|đồng|dollars?|đ)\b", re.I)
+_APPROX_PREFIX_RE = re.compile(
+    r"^(?:khoảng|xấp xỉ|tầm|gần|hơn|trên|dưới|about|around|approximately|approx\.?|[~≈])\s*",
+    re.I,
+)
+_UNIT_TAIL_RE = re.compile(
+    r"([-+]?\s*[\d.,\s]*\d)\s*"
+    r"(?:[\(\[]?\s*[a-zà-ỹđµμ°²³%][a-zà-ỹđµμ°²³%/\.\-_]*(?:\d+(?:\.\d+)?)?\s*[\)\]]?\s*)*$"
+)
 _NUM_TOKEN_RE = re.compile(r"[-+−–]?\(?\d[\d.,\s]*\d\)?%?|[-+−–]?\(?\d\)?%?")
 
 _EN_UNITS = {
@@ -156,24 +174,36 @@ def parse_number(text: str | None) -> ParsedNumber | None:
         return None
     s = unicodedata.normalize("NFC", str(text)).strip().lower()
     s = re.sub(r"^(the\s+)?(final\s+)?answer\s*(is)?\s*[:：]?\s*", "", s)
+    s = _APPROX_PREFIX_RE.sub("", s)
     s = s.strip(" .;:'\"`*")
     if not s:
         return None
     percent = "%" in s or bool(re.search(r"\b(percent|phần trăm)\b", s))
     s = re.sub(r"%|\bpercent(age)?\b|phần trăm", " ", s)
     s = _CURRENCY_RE.sub(" ", s).strip()
+    s = _APPROX_PREFIX_RE.sub("", s)
     s = s.replace("−", "-").replace("–", "-")
     neg = False
     if re.fullmatch(r"\(\s*[\d.,\s]+\)", s):
         neg, s = True, s.strip("() ")
     scale = 1.0
-    for pattern, mult in _SCALE_WORDS:
-        m = re.search(rf"(?<=[\d\s]){pattern}\b\.?$", s)
+    matched_scale = False
+    for pattern, mult in _SCALE_WORDS_ANY:
+        m = re.search(rf"(?<=[\d\s])(?:\(?\s*)?{pattern}(?:\.|\b)", s)
         if m:
-            s, scale = s[: m.start()].strip(), mult
-            break
-    # Bỏ đơn vị dạng chữ ở cuối (vd "70 người", "12 units", "5 years")
-    m = re.fullmatch(r"([-+]?\s*[\d.,\s]*\d)\s*[a-zà-ỹđ/²³°\s]*", s)
+            tail = s[m.end():].strip(" .)]")
+            # Chỉ khớp nếu phần sau là rỗng hoặc chỉ chứa đơn vị (không có số thứ hai)
+            if not tail or not re.search(r"(?:^|\s)\d", tail):
+                s, scale, matched_scale = s[: m.start()].strip(), mult, True
+                break
+    if not matched_scale:
+        for pattern, mult in _SCALE_WORDS_END:
+            m = re.search(rf"(?<=[\d\s]){pattern}\b\.?$", s)
+            if m:
+                s, scale = s[: m.start()].strip(), mult
+                break
+    # Bỏ đơn vị dạng chữ/khoa học ở cuối (vd "70 người", "120 km2", "25 µg/m3", "37,5 °C", "50 tấn/ha")
+    m = _UNIT_TAIL_RE.fullmatch(s)
     if m:
         num = _normalize_separators(m.group(1).replace(" ", ""))
         try:

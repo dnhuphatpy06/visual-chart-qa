@@ -103,6 +103,8 @@ def config_cell(experiments: list[str], extra: str = "") -> dict[str, Any]:
         ONLY_UNANNOTATED = False           # True = bỏ biểu đồ có in số (ChartX *_num)
         SEED = 42
         LIMIT = None                       # chạy thử N mẫu đầu (None = toàn bộ manifest)
+        START_IDX = 0                      # chia lô chạy song song nhiều acc Kaggle (vd Acc1: 0..575, Acc2: 575..None)
+        END_IDX = None                     # None = chạy tới hết danh sách
         LANG = "auto"                      # "en" | "vi" | "auto" (đoán theo câu hỏi)
         MODEL = None                       # None = model trong configs/experiments.yaml (vd "qwen25_vl_7b_local")
         EXPERIMENTS = [{exps}]
@@ -163,7 +165,7 @@ ENV_CODE = code('''
 VISION_SETUP_CODE = code('''
     # Công cụ thị giác của ChartAgent: Tesseract (apt) + EasyOCR + SAM
     from src.experiments.environment import ensure_sam_weights, install_ocr_packages
-    print("Tesseract:", install_ocr_packages("vi" if LANG == "vi" else "en"))
+    print("Tesseract:", install_ocr_packages("vi" if LANG in ("vi", "auto") else "en"))
     print("SAM weights:", ensure_sam_weights(cfg, search_root=DATA_ROOT))   # tìm trong input trước, không có thì tải
 ''')
 
@@ -262,11 +264,19 @@ RUN_MD = md('''
 
 RUN_CODE = code('''
     from src.experiments import release_mllm
+    from src.experiments.registry import exp_model_key, get_experiment
 
+    batch_samples = samples[START_IDX:END_IDX]
+    shard_tag = f"__{START_IDX}_{END_IDX or 'end'}" if (START_IDX or END_IDX is not None) else ""
+    if shard_tag:
+        print(f"Chạy lô [{START_IDX}:{END_IDX}] -> {len(batch_samples)}/{len(samples)} mẫu")
     run_dirs = {}
     for name in EXPERIMENTS:
-        run_dirs[name] = run_experiment(name, str(manifest_path), out_root=OUT_ROOT, model=MODEL, lang=LANG,
-                                        limit=LIMIT, overrides=OVERRIDES, demo_samples=0, cfg=cfg, resume=True)
+        mkey = exp_model_key(get_experiment(cfg, name), cfg, MODEL)
+        rname = f"{name}__{mkey}{shard_tag}"
+        run_dirs[name] = run_experiment(name, batch_samples, out_root=OUT_ROOT, model=MODEL, lang=LANG,
+                                        limit=LIMIT, overrides=OVERRIDES, demo_samples=0, cfg=cfg, resume=True,
+                                        run_name=rname)
     run_dirs
 ''')
 
@@ -365,12 +375,19 @@ NOTEBOOKS["03_baseline_chart_specific.ipynb"] = [
     config_cell(["E3_chartinstruct"]),
 ] + STANDARD[:12] + [RUN_MD, code('''
     from src.experiments import release_mllm
-    from src.experiments.registry import exp_model_key
+    from src.experiments.registry import exp_model_key, get_experiment
 
+    batch_samples = samples[START_IDX:END_IDX]
+    shard_tag = f"__{START_IDX}_{END_IDX or 'end'}" if (START_IDX or END_IDX is not None) else ""
+    if shard_tag:
+        print(f"Chạy lô [{START_IDX}:{END_IDX}] -> {len(batch_samples)}/{len(samples)} mẫu")
     run_dirs = {}
     for name in EXPERIMENTS:
-        run_dirs[name] = run_experiment(name, str(manifest_path), out_root=OUT_ROOT, model=MODEL, lang=LANG,
-                                        limit=LIMIT, overrides=OVERRIDES, demo_samples=0, cfg=cfg, resume=True)
+        mkey = exp_model_key(get_experiment(cfg, name), cfg, MODEL)
+        rname = f"{name}__{mkey}{shard_tag}"
+        run_dirs[name] = run_experiment(name, batch_samples, out_root=OUT_ROOT, model=MODEL, lang=LANG,
+                                        limit=LIMIT, overrides=OVERRIDES, demo_samples=0, cfg=cfg, resume=True,
+                                        run_name=rname)
         release_mllm()   # giải phóng VRAM trước khi nạp model chuyên biểu đồ tiếp theo
     run_dirs
 ''')] + STANDARD[14:]
