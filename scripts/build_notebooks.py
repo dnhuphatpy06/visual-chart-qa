@@ -356,14 +356,81 @@ NOTEBOOKS["01_baseline_zeroshot.ipynb"] = [
     config_cell(["E1_zeroshot"]),
 ] + STANDARD
 
+RESTORE_MD = md('''
+    ## 2b. Khôi phục kết quả cũ để chạy tiếp (tùy chọn)
+    Dùng khi phiên trước bị ngắt hoặc treo giữa chừng. `predictions.jsonl` được ghi từng mẫu, nên chỉ cần đưa nó
+    về lại `<OUT_ROOT>/<experiment>__<model>/` rồi chạy ô "5. Chạy toàn bộ manifest": runner (`resume=True`) tự bỏ
+    qua các mẫu đã có kết quả.
+
+    1. Tạo Kaggle Dataset chứa thư mục `results/` (có `E2_cot__<model>/predictions.jsonl`) và `manifests/` của lần chạy
+       trước, rồi **Add Input** dataset đó (cùng với dataset ảnh như lần trước, vì manifest lưu đường dẫn ảnh tuyệt đối).
+    2. Ô cấu hình: `RESTORE_FROM = "auto"` (hoặc đường dẫn gốc của dataset kết quả), **`SUBSET_NAME` đúng tên manifest cũ**
+       (vd `ViChartX_annotation_test_all.json` → `"all"`), `START_IDX = 0`, `END_IDX = None` (chia lô sẽ tạo thư mục
+       kết quả mới, không dùng lại kết quả cũ).
+    3. Ô chạy chính phải in `done=<số mẫu đã xong> todo=<số còn lại>`; nếu `done=0` là khôi phục sai, dừng lại.
+
+    Ô demo (mục 4) không cần chạy khi chỉ tiếp tục một lượt chạy dở.
+''')
+
+RESTORE_CODE = code('''
+    import glob, shutil
+    from pathlib import Path
+
+    def find_restore_root():
+        # RESTORE_FROM = đường dẫn gốc dataset kết quả, hoặc "auto" = dò <input>/*/results/*/predictions.jsonl
+        if RESTORE_FROM != "auto":
+            return Path(RESTORE_FROM)
+        hits = (glob.glob(f"{DATA_ROOT}/*/results/*/predictions.jsonl")
+                + glob.glob(f"{DATA_ROOT}/*/*/*/results/*/predictions.jsonl"))
+        roots = sorted({Path(h).parents[2] for h in hits})
+        if len(roots) != 1:
+            raise RuntimeError(f"RESTORE_FROM='auto' cần đúng 1 dataset kết quả trong {DATA_ROOT}, thấy {len(roots)}: {roots}. "
+                               "Đặt RESTORE_FROM thành đường dẫn cụ thể.")
+        return roots[0]
+
+    if RESTORE_FROM:
+        root = find_restore_root()
+        if not (root / "results").is_dir():
+            raise FileNotFoundError(f"Không có thư mục results/ trong {root}")
+        Path(MANIFEST_DIR).mkdir(parents=True, exist_ok=True)
+        for m in sorted((root / "manifests").glob("*.json")):
+            dst = Path(MANIFEST_DIR) / m.name
+            if not dst.exists():
+                shutil.copy(m, dst)
+                print("Khôi phục manifest:", m.name)
+        wanted = tuple(f"{e}__" for e in EXPERIMENTS)
+        found = 0
+        for run in sorted(p for p in (root / "results").iterdir() if p.is_dir() and p.name.startswith(wanted)):
+            pred = run / "predictions.jsonl"
+            dst = Path(OUT_ROOT) / run.name
+            if not pred.exists():
+                continue
+            found += 1
+            if (dst / "predictions.jsonl").exists():
+                print(f"Bỏ qua {run.name}: đã có kết quả trong {OUT_ROOT} (giữ nguyên, không ghi đè)")
+                continue
+            shutil.copytree(run, dst)
+            n = sum(1 for ln in open(pred, encoding="utf-8") if ln.strip())
+            print(f"Khôi phục {run.name}: {n} mẫu đã xong -> {dst}")
+        if not found:
+            raise RuntimeError(f"Không khôi phục được kết quả nào của {EXPERIMENTS} từ {root}/results")
+    else:
+        print("RESTORE_FROM = None: chạy mới (không khôi phục kết quả cũ).")
+''')
+
+_STANDARD_02 = list(STANDARD)
+_STANDARD_02[_STANDARD_02.index(DATA_MD):_STANDARD_02.index(DATA_MD)] = [RESTORE_MD, RESTORE_CODE]  # trước khi dựng manifest
+
 NOTEBOOKS["02_baseline_cot.ipynb"] = [
     header("E2 — Baseline Chain-of-Thought MLLM", '''
         Cùng MLLM gốc, prompt CoT (Appendix N.2.2): yêu cầu suy luận từng bước rồi kết thúc bằng
         `My final answer is ...`. Đây là **base MLLM** của ChartAgent (cũng là đường direct/fallback trong E6),
         nên chênh lệch E6 − E2 là phần đóng góp của tác tử + tool.
     ''' + SAVED_INFO.format(extra=", toàn bộ chuỗi suy luận CoT")),
-    config_cell(["E2_cot"]),
-] + STANDARD
+    config_cell(["E2_cot"], extra='''
+        RESTORE_FROM = None                # chạy tiếp lượt dở: "auto" hoặc đường dẫn dataset kết quả cũ (xem mục 2b)
+    '''),
+] + _STANDARD_02
 
 NOTEBOOKS["03_baseline_chart_specific.ipynb"] = [
     header("E3 — Baseline mô hình chuyên biểu đồ (ChartInstruct / ChartGemma)", '''

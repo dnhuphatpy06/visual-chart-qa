@@ -70,6 +70,7 @@ def is_answer_correct(
     relative_tolerance: float = 0.05,
     enable_vi_en_mapping: bool = True,
     extract_from_sentence: bool = True,
+    lang: str | None = None,
 ) -> tuple[bool, str]:
     """Kiểm tra đúng/sai một dự đoán.
 
@@ -83,7 +84,16 @@ def is_answer_correct(
     Returns:
         (đúng?, loại so sánh: "numeric" | "numeric_extracted" | "text").
     """
-    gt = parse_number(ground_truth)
+    if lang == "vi":
+        # ViChartX: dấu phân cách kiểu Việt, nhãn kèm đơn vị (điểm %, tỷ đồng...); None = nhãn dạng chữ
+        from .vichartx import score_vi
+
+        result = score_vi(prediction, ground_truth, relative_tolerance, extract_from_sentence)
+        if result is not None:
+            return result
+        gt = None
+    else:
+        gt = parse_number(ground_truth)
     if gt is not None:
         pred = parse_number(prediction)
         if pred is not None:
@@ -142,7 +152,7 @@ def score_records(records: list[dict[str, Any]], relative_tolerance: float = 0.0
     """
     out = []
     for rec in records:
-        ok, atype = is_answer_correct(rec.get("prediction"), rec.get("label"), relative_tolerance, enable_vi_en_mapping)
+        ok, atype = is_answer_correct(rec.get("prediction"), rec.get("label"), relative_tolerance, enable_vi_en_mapping, lang=rec.get("lang"))
         out.append({
             "sample_id": rec.get("sample_id"),
             "correct": ok,
@@ -204,7 +214,7 @@ def evaluate_predictions(
             summary[f"by_{f}"] = {k: {"n": len(v), "acc": _acc(v)} for k, v in sorted(grp.items())}
     if multi_tolerances:
         summary["multi_tolerance_accuracy"] = {
-            f"{tol * 100:g}%": _acc([is_answer_correct(r.get("prediction"), r.get("label"), tol, enable_vi_en_mapping)[0] for r in records])
+            f"{tol * 100:g}%": _acc([is_answer_correct(r.get("prediction"), r.get("label"), tol, enable_vi_en_mapping, lang=r.get("lang"))[0] for r in records])
             for tol in multi_tolerances
         }
     if any("llm_correct" in r for r in records):

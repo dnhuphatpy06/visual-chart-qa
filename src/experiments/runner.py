@@ -22,7 +22,10 @@ Usage (trong notebook trên GPU Kaggle):
 
 from __future__ import annotations
 
+import faulthandler
 import json
+import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -38,6 +41,53 @@ from src.experiments.registry import build_system, exp_model_key, experiment_con
 from src.prompts import get_prompts
 from src.prompts.agent_prompt import build_agent_user_prompt
 from src.prompts.react_prompt import build_react_prompt
+
+
+class _StallWatch:
+    """Cảnh báo khi một mẫu chạy quá lâu: in sample_id và stack của mọi luồng để biết đang kẹt ở đâu.
+
+    Chỉ chẩn đoán, không ngắt mẫu. Chạy bằng luồng timer nên vẫn in được khi luồng chính kẹt trong
+    `model.generate` / I/O (các lệnh gọi này nhả GIL). Lặp lại sau mỗi `after` giây đến khi `stop()`.
+    """
+
+    def __init__(self, sample_id: str, after: float):
+        """Bắt đầu đếm giờ.
+
+        Args:
+            sample_id: Mã mẫu đang chạy.
+            after: Số giây trước lần cảnh báo đầu tiên (<= 0 = tắt).
+        """
+        self.sample_id = sample_id
+        self.after = after
+        self._t0 = time.time()
+        self._timer: threading.Timer | None = None
+        self._stopped = False
+        if after > 0:
+            self._arm()
+
+    def _arm(self) -> None:
+        """Đặt lần cảnh báo kế tiếp."""
+        self._timer = threading.Timer(self.after, self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _fire(self) -> None:
+        """In cảnh báo + stack rồi hẹn lần sau (trừ khi đã stop)."""
+        if self._stopped:
+            return
+        print(f"[stall] {self.sample_id} đã chạy {time.time() - self._t0:.0f}s chưa xong; stack các luồng:", flush=True)
+        try:
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        except Exception:  # noqa: BLE001 - stderr không có fileno (vd bị bắt output): bỏ qua phần stack
+            pass
+        if not self._stopped:
+            self._arm()
+
+    def stop(self) -> None:
+        """Hủy cảnh báo (gọi khi mẫu xong)."""
+        self._stopped = True
+        if self._timer is not None:
+            self._timer.cancel()
 
 
 def _jsonl_ids(path: Path) -> set[str]:
@@ -215,6 +265,7 @@ def run_experiment(
 
     done = _jsonl_ids(pred_path) if resume else set()
     budget_sec = float(ecfg.get("runtime", {}).get("max_runtime_hours", 11.0)) * 3600
+    stall_sec = float(ecfg.get("runtime", {}).get("stall_warn_sec", 120.0))  # 0 = tắt cảnh báo mẫu chạy quá lâu
     tol = float(ecfg.get("evaluation", {}).get("relative_tolerance", 0.05))
     t_start = time.time()
     todo = [s for s in samples if s.sample_id not in done]
@@ -227,6 +278,7 @@ def run_experiment(
         echo = i < demo_samples
         info = {"label": s.label, "image_path": s.image_path, "source": s.source, "chart_type_gt": s.chart_type,
                 "is_annotated": s.is_annotated, "lang": s.lang}
+        watch = _StallWatch(s.sample_id, stall_sec)
         try:
             img = open_image(s.image_path)
             out = system.run(img, s.query, sample_id=s.sample_id, artifacts_dir=artifacts_dir, echo=echo, sample_info=info)
@@ -234,7 +286,9 @@ def run_experiment(
             from src.agent.types import SystemOutput
 
             out = SystemOutput(answer="", route="error", termination="error", error=f"{type(exc).__name__}: {exc}"[:800])
-        ok, atype = is_answer_correct(out.answer, s.label, tol)
+        finally:
+            watch.stop()
+        ok, atype = is_answer_correct(out.answer, s.label, tol, lang=s.lang)
         rec = {
             **{k: v for k, v in s.to_dict().items() if k != "extra"},
             **out.to_record(),
@@ -253,7 +307,8 @@ def run_experiment(
         n_correct += int(ok)
         if echo or (i + 1) % 10 == 0 or i == len(todo) - 1:
             print(f"[{experiment}] {i + 1}/{len(todo)} {s.sample_id}: pred={out.answer!r} label={s.label!r} "
-                  f"{'OK' if ok else 'WRONG'} route={out.route} ({out.latency_sec}s) | running acc {100 * n_correct / max(1, n_run):.1f}%")
+                  f"{'OK' if ok else 'WRONG'} route={out.route} ({out.latency_sec}s) | running acc {100 * n_correct / max(1, n_run):.1f}%",
+                  flush=True)
 
     finalize_run(out_dir, ecfg, write_report=write_report)
     if exp.get("system") == "chartagent":

@@ -169,3 +169,26 @@ def test_metadata_retry_failure_is_not_fatal() -> None:
     assert len(mllm.calls) == 2 and meta["chart_type"] == "" and meta["chart_type_canonical"] == "other"
     stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
     assert stage["chart_type_retry"]["chart_type"] == ""
+
+
+def test_stall_watch_warns_repeatedly_then_stops() -> None:
+    """Mẫu chạy quá lâu: in cảnh báo kèm sample_id, lặp lại; stop() thì im lặng; after=0 thì tắt."""
+    import contextlib
+    import io
+    import time
+
+    from src.experiments.runner import _StallWatch
+
+    out, err = io.StringIO(), io.StringIO()  # stderr giả không có fileno: phần stack bị bỏ qua, không làm hỏng test
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        w = _StallWatch("mau_cham", 0.05)
+        time.sleep(0.4)
+        w.stop()
+        n_stop = out.getvalue().count("[stall] mau_cham")
+        time.sleep(0.2)
+        n_after = out.getvalue().count("[stall] mau_cham")
+        off = _StallWatch("mau_tat", 0)
+        time.sleep(0.15)
+        off.stop()
+    assert n_stop >= 2 and n_after == n_stop
+    assert "mau_tat" not in out.getvalue()
