@@ -195,10 +195,42 @@ class ChartOrchestrator:
             max_tokens=self.metadata_max_tokens,
         )
         parsed = parse_json_object(resp)
+        json_ok = parsed is not None  # ghi theo JSON gốc, không đổi sau khi gộp chart_type
+        # JSON hỏng hoặc thiếu chart_type: hỏi lại MỘT lần chỉ riêng chart_type rồi gộp vào thông tin đã có
+        retry = None
+        if not str((parsed or {}).get("chart_type") or "").strip():
+            retry = self._ask_chart_type(img, trace)
+            if retry["chart_type"]:
+                parsed = {**(parsed or {}), "chart_type": retry["chart_type"]}
         metadata = normalize_metadata(parsed)
         if trace is not None:
-            trace.stage("metadata", parse_ok=parsed is not None, metadata=metadata)
+            trace.stage("metadata", parse_ok=json_ok, chart_type_retry=retry, metadata=metadata)
         return metadata
+
+    def _ask_chart_type(self, img: Image.Image, trace: TraceRecorder | None) -> dict[str, Any]:
+        """Gọi lại MLLM một lần, chỉ hỏi `chart_type` (không thử lại nếu vẫn thất bại).
+
+        Args:
+            img: Ảnh biểu đồ (đã thu nhỏ như lượt metadata).
+            trace: Bộ ghi vết.
+
+        Returns:
+            Dict {"chart_type": chuỗi ("" nếu không lấy được), "error": thông báo lỗi hoặc None}.
+        """
+        prompt = self.prompts.chart_type_only
+        if not prompt:
+            return {"chart_type": "", "error": "no_prompt"}
+        try:
+            resp = traced_generate(self.mllm, [MultimodalMessage(role="user", text=prompt, images=[img])],
+                                   purpose="metadata_chart_type", trace=trace, max_tokens=48)
+        except Exception as exc:  # noqa: BLE001 - lượt phụ không được làm hỏng cả mẫu
+            return {"chart_type": "", "error": f"{type(exc).__name__}: {exc}"[:200]}
+        obj = parse_json_object(resp)
+        value = obj.get("chart_type") if obj else None
+        if not value:  # model trả chữ thường thay vì JSON: lấy dòng đầu, bỏ dấu nháy/dấu chấm
+            first = next((ln.strip() for ln in resp.splitlines() if ln.strip() and not ln.strip().startswith("```")), "")
+            value = first.strip(" \t\"'`.") if len(first) <= 80 else ""
+        return {"chart_type": str(value or "").strip(), "error": None}
 
     def classify_question(self, query: str, trace: TraceRecorder | None = None) -> str:
         """Phân loại câu hỏi numeric/qualitative.

@@ -35,6 +35,7 @@ class PromptSet:
         force_answer: Yêu cầu chốt đáp án khi hết số bước.
         react_force_answer: Như trên cho ReAct (ablation).
         react_obs_no_action: Quan sát ReAct khi không có Action.
+        chart_type_only: Prompt chỉ hỏi `chart_type` (gọi lại một lần khi JSON metadata thiếu trường này).
     """
 
     lang: str
@@ -45,6 +46,7 @@ class PromptSet:
     force_answer: str
     react_force_answer: str
     react_obs_no_action: str
+    chart_type_only: str = ""
 
     @property
     def baseline_zeroshot(self) -> str:
@@ -139,6 +141,7 @@ _PROMPT_SETS = {
         force_answer=ap.FORCE_ANSWER_EN,
         react_force_answer=rp.REACT_FORCE_ANSWER_EN,
         react_obs_no_action=rp.REACT_OBS_NO_ACTION_EN,
+        chart_type_only=mp.build_chart_type_prompt("en"),
     ),
     "vi": PromptSet(
         lang="vi",
@@ -149,6 +152,7 @@ _PROMPT_SETS = {
         force_answer=ap.FORCE_ANSWER_VI,
         react_force_answer=rp.REACT_FORCE_ANSWER_VI,
         react_obs_no_action=rp.REACT_OBS_NO_ACTION_VI,
+        chart_type_only=mp.build_chart_type_prompt("vi"),
     ),
 }
 

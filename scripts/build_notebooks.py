@@ -597,6 +597,250 @@ NOTEBOOKS["00_setup_and_tools_check.ipynb"] = [
 ]
 
 
+# ----------------------------------------------------------------------------------------------
+# 00b: kiểm tra riêng P1 (metadata) và P2 (phân loại câu hỏi) của orchestrator
+# ----------------------------------------------------------------------------------------------
+NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
+    header("00b — Kiểm tra prompt điều phối: P1 (metadata) và P2 (phân loại câu hỏi)", '''
+        Chỉ nạp MLLM (không cần SAM/OCR) để đo riêng hai lượt gọi đầu của ChartAgent:
+
+        - **P1 – Metadata (N.1.3):** loại biểu đồ, legend, tiêu đề, `annotation_type`... So với nhãn của dataset:
+          đúng/sai loại biểu đồ (khóa chuẩn và họ), đúng/sai `annotation_type`, JSON có parse được không.
+        - **P2 – Phân loại câu hỏi:** `numeric` / `qualitative` bằng LLM so với luật từ khóa và với nhãn suy ra từ đáp án.
+        - **Routing:** quyết định direct / agent từ P1 + P2, để thấy lỗi nào làm đổi đường đi.
+
+        Ô cấu hình có `METADATA_PROMPT_OVERRIDE` / `QUESTION_PROMPT_OVERRIDE` để thử sửa prompt ngay trong notebook
+        (không cần commit). Mỗi ảnh P1 tốn một lượt gọi có ảnh; P2 chỉ gọi văn bản nên rất nhanh.
+    '''),
+    config_cell(["E6_chartagent"], extra='''
+        N_PER_TYPE_P1 = 1                  # số ảnh mỗi loại biểu đồ để thử P1
+        MAX_P1 = 24                        # trần tổng số ảnh P1 (mỗi ảnh vài giây đến vài chục giây)
+        MAX_P2 = 200                       # trần số câu hỏi P2 (gọi văn bản, nhanh)
+        WITH_VOCABULARY = True             # nối danh sách tên loại biểu đồ vào P1 (bổ sung của đồ án)
+        QUESTION_CLASSIFIER = "llm"        # "llm" | "rule" (P2)
+        METADATA_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P1 để thử nghiệm (None = dùng prompt trong repo)
+        QUESTION_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P2, phải chứa {query}
+    '''),
+    SETUP_MD, SETUP_CODE, PIP_CODE, ENV_CODE, DATA_MD, DATA_CODE,
+    md('''
+        ## 3. Nạp MLLM và dựng orchestrator
+        Dùng `agent.orchestrator_model` trong `configs/default.yaml` (hoặc `MODEL`). `lang` lấy theo từng mẫu khi `LANG="auto"`.
+    '''),
+    code('''
+        import time
+        from dataclasses import replace
+        import torch
+        from src.agent.orchestrator import ChartOrchestrator, rule_classify_question
+        from src.agent.trace import TraceRecorder
+        from src.experiments import get_mllm
+        from src.experiments.runner import open_image
+        from src.prompts import get_prompts
+        from src.prompts.chart_types import canonicalize_chart_type, chart_family
+        from src.prompts.metadata_prompt import build_metadata_prompt
+
+        mkey = MODEL or cfg["agent"]["orchestrator_model"]
+        mllm = get_mllm(mkey, cfg)
+        print("MLLM:", mkey, "|", mllm.describe())
+
+        _orch = {}
+        def sample_lang(s):
+            return s.lang if LANG == "auto" else LANG
+
+        def get_orch(lang):
+            # Orchestrator theo ngôn ngữ, có áp dụng các prompt ghi đè
+            if lang not in _orch:
+                o = ChartOrchestrator(mllm, lang=lang, question_classifier=QUESTION_CLASSIFIER,
+                                      image_max_side=cfg["agent"].get("tool_image_max_side"))
+                base = get_prompts(lang)
+                meta_prompt = METADATA_PROMPT_OVERRIDE or build_metadata_prompt(lang, with_vocabulary=WITH_VOCABULARY)
+                o.prompts = replace(base, metadata_extraction=meta_prompt,
+                                    question_type=QUESTION_PROMPT_OVERRIDE or base.question_type)
+                _orch[lang] = o
+            return _orch[lang]
+
+        def vram():
+            return {f"cuda:{i}": f"{torch.cuda.max_memory_allocated(i) / 2**30:.2f} GiB" for i in range(torch.cuda.device_count())}
+    '''),
+    md('## 4. Prompt P1 và P2 đang dùng (nguyên văn)'),
+    code('''
+        for lg in sorted({sample_lang(s) for s in samples}):
+            o = get_orch(lg)
+            print("#" * 90, f"\\n# lang={lg}\\n" + "#" * 90)
+            print("===== P1 metadata =====\\n" + o.prompts.metadata_extraction)
+            print("\\n===== P2 question_type =====\\n" + o.prompts.question_type)
+    '''),
+    md('''
+        ## 5. Thử P1 — metadata
+        Chọn `N_PER_TYPE_P1` ảnh mỗi loại, gọi P1, so với nhãn dataset. Phản hồi thô được giữ lại để xem model viết gì
+        trước khi chuẩn hóa (`canonicalize_chart_type`).
+    '''),
+    code('''
+        import random
+        import pandas as pd
+        from collections import defaultdict
+
+        rng = random.Random(SEED)
+        by_type = defaultdict(list)
+        for s in samples:
+            by_type[s.source].append(s)
+        p1_samples = []
+        for t in sorted(by_type):
+            pool = by_type[t][:]
+            rng.shuffle(pool)
+            seen_img, picked = set(), []
+            for s in pool:                          # mỗi ảnh chỉ thử một lần dù có nhiều câu hỏi
+                if s.image_path not in seen_img:
+                    picked.append(s)
+                    seen_img.add(s.image_path)
+                if len(picked) >= N_PER_TYPE_P1:
+                    break
+            p1_samples += picked
+        p1_samples = p1_samples[:MAX_P1]
+        print(f"P1: {len(p1_samples)} ảnh thuộc {len({s.source for s in p1_samples})} loại")
+
+        p1_rows, p1_meta = [], {}
+        for i, s in enumerate(p1_samples):
+            img = open_image(s.image_path)
+            trace = TraceRecorder(s.sample_id, None, echo=False)
+            t0 = time.perf_counter()
+            try:
+                meta = get_orch(sample_lang(s)).extract_metadata(img, trace)
+                err = None
+            except Exception as exc:
+                meta, err = None, f"{type(exc).__name__}: {exc}"[:200]
+            dt = time.perf_counter() - t0
+            calls = trace.data["mllm_calls"]
+            raw = calls[-1].get("response", "") if calls else ""
+            st = next((x for x in trace.data["stages"] if x["name"] == "metadata"), {})
+            gt_key = canonicalize_chart_type(s.chart_type or s.source)
+            gt_annot = "annotated" if s.is_annotated else ("unannotated" if s.is_annotated is False else "?")
+            row = {"sample_id": s.sample_id[-60:], "gt_source": s.source, "gt_type": gt_key, "gt_family": chart_family(gt_key),
+                   "gt_annot": gt_annot,
+                   "pred_type_raw": (meta or {}).get("chart_type"), "pred_type": (meta or {}).get("chart_type_canonical"),
+                   "pred_family": (meta or {}).get("chart_family"), "pred_annot": (meta or {}).get("annotation_type"),
+                   "parse_ok": st.get("parse_ok"), "retried": bool(st.get("chart_type_retry")), "n_legend": len((meta or {}).get("legend") or []),
+                   "latency_s": round(dt, 1), "error": err}
+            row["type_ok"] = row["pred_type"] == row["gt_type"]
+            row["family_ok"] = row["pred_family"] == row["gt_family"]
+            row["annot_ok"] = row["pred_annot"] == row["gt_annot"]
+            p1_rows.append(row)
+            p1_meta[s.sample_id] = {"meta": meta, "raw": raw, "sample": s}
+            print(f"[{i + 1}/{len(p1_samples)}] {row['gt_type']:<22} -> {str(row['pred_type_raw'])[:34]:<34} "
+                  f"type={'OK' if row['type_ok'] else 'X '} fam={'OK' if row['family_ok'] else 'X '} "
+                  f"annot={'OK' if row['annot_ok'] else 'X '} {row['latency_s']}s")
+        df_p1 = pd.DataFrame(p1_rows)
+        print("VRAM đỉnh:", vram())
+    '''),
+    code('''
+        print(f"parse JSON OK : {df_p1['parse_ok'].fillna(False).mean():.0%}   (JSON gốc, trước khi hỏi lại chart_type)")
+        print(f"hỏi lại chart_type: {int(df_p1['retried'].sum())}/{len(df_p1)} ảnh")
+        print(f"đúng loại     : {df_p1['type_ok'].mean():.0%}   (khóa chuẩn)")
+        print(f"đúng họ       : {df_p1['family_ok'].mean():.0%}   (họ quyết định ICL / nhóm tool)")
+        print(f"đúng annot    : {df_p1['annot_ok'].mean():.0%}   (quyết định routing)")
+        print(f"thời gian TB  : {df_p1['latency_s'].mean():.1f}s/ảnh")
+        display(df_p1.drop(columns=["sample_id"]))
+        print(f"\\nSai họ biểu đồ: {int((~df_p1['family_ok']).sum())}")
+        display(pd.crosstab(df_p1["gt_type"], df_p1["pred_type"].fillna("None")))
+    '''),
+    code('''
+        # Ảnh + phản hồi thô của các mẫu SAI loại biểu đồ hoặc SAI annotation_type
+        import matplotlib.pyplot as plt
+        bad_ids = [sid for sid, r in zip(p1_meta, p1_rows) if not (r["type_ok"] and r["annot_ok"])][:6]
+        for sid in bad_ids:
+            d = p1_meta[sid]
+            s = d["sample"]
+            fig, ax = plt.subplots(figsize=(9, 4))
+            ax.imshow(open_image(s.image_path))
+            ax.axis("off")
+            ax.set_title(f"GT: {s.source} / annot={s.is_annotated}", fontsize=10)
+            plt.show()
+            print("PHẢN HỒI THÔ:\\n", d["raw"][:1200], "\\n", "-" * 80)
+    '''),
+    md('''
+        ## 6. Thử P2 — phân loại câu hỏi
+        Không có nhãn numeric/qualitative gốc, nên dùng **nhãn suy ra từ đáp án**: đáp án là một con số → `numeric`,
+        ngược lại → `qualitative`. Đây chỉ là xấp xỉ; các ca bất đồng cần đọc tay.
+    '''),
+    code('''
+        import re
+
+        def label_qtype(label):
+            # numeric nếu đáp án bắt đầu bằng số và không phải dạng tháng/năm (vd 02/24)
+            lab = str(label).strip()
+            if re.match(r"^[\\-+]?\\d[\\d.,]*\\s*(%|[^\\d/]{0,15})?$", lab):
+                return "numeric"
+            return "qualitative"
+
+        p2_samples = samples[:MAX_P2]
+        p2_rows = []
+        t0 = time.perf_counter()
+        for s in p2_samples:
+            o = get_orch(sample_lang(s))
+            tr = TraceRecorder(s.sample_id, None, echo=False)
+            q_llm = o.classify_question(s.query, tr)
+            p2_rows.append({"sample_id": s.sample_id[-50:], "qa_type": (s.extra or {}).get("qa_type"), "query": s.query[:90],
+                            "label": str(s.label)[:25], "label_based": label_qtype(s.label),
+                            "p2_used": q_llm, "rule": rule_classify_question(s.query)})
+        df_p2 = pd.DataFrame(p2_rows)
+        print(f"{len(df_p2)} câu hỏi trong {time.perf_counter() - t0:.0f}s | classifier={QUESTION_CLASSIFIER}")
+        print(f"P2 (đang dùng) khớp nhãn suy ra: {(df_p2['p2_used'] == df_p2['label_based']).mean():.0%}")
+        print(f"Luật từ khóa   khớp nhãn suy ra: {(df_p2['rule'] == df_p2['label_based']).mean():.0%}")
+        print(f"P2 và luật bất đồng nhau       : {(df_p2['p2_used'] != df_p2['rule']).mean():.0%}")
+        display(pd.crosstab(df_p2["label_based"], df_p2["p2_used"], margins=True))
+        if df_p2["qa_type"].notna().any():
+            display(pd.crosstab(df_p2["qa_type"].fillna("?"), df_p2["p2_used"]))
+    '''),
+    code('''
+        # Các câu P2 phân loại khác nhãn suy ra: đọc tay để quyết định sửa prompt hay sửa luật
+        pd.set_option("display.max_colwidth", 100)
+        display(df_p2[df_p2["p2_used"] != df_p2["label_based"]][["qa_type", "query", "label", "label_based", "p2_used", "rule"]].head(30))
+    '''),
+    md('''
+        ## 7. Ghép P1 + P2 → quyết định routing
+        Dùng đúng hàm `ChartOrchestrator.route`. Cột `route_if_gt_meta` là đường đi nếu metadata đúng; khác `route`
+        nghĩa là lỗi P1/P2 làm mẫu đi sai nhánh (direct ↔ agent).
+    '''),
+    code('''
+        route_rows = []
+        for sid, d in p1_meta.items():
+            if d["meta"] is None:
+                continue
+            s = d["sample"]
+            o = get_orch(sample_lang(s))
+            for s2 in [x for x in samples if x.image_path == s.image_path][:3]:
+                q = o.classify_question(s2.query, None)
+                gt_meta = {"annotation_type": "annotated" if s2.is_annotated else "unannotated"}
+                r_pred = o.route(d["meta"], q, True)
+                r_gt = o.route(gt_meta, label_qtype(s2.label), True)
+                route_rows.append({"gt_type": s2.source, "query": s2.query[:70], "p2": q, "route": r_pred.reason,
+                                   "route_if_gt_meta": r_gt.reason, "same": r_pred.use_agent == r_gt.use_agent})
+        df_route = pd.DataFrame(route_rows)
+        if len(df_route):
+            print(f"routing giống phương án lý tưởng: {df_route['same'].mean():.0%} ({len(df_route)} câu)")
+            display(df_route.groupby(["route", "route_if_gt_meta"]).size().rename("n").to_frame())
+            display(df_route[~df_route["same"]].head(20))
+    '''),
+    md('''
+        ## 8. Thử một ảnh / câu hỏi bất kỳ
+        Đặt `CUSTOM_IMAGE` (đường dẫn ảnh) và `CUSTOM_QUERY` để xem P1 và P2 trả gì trên ảnh của bạn.
+    '''),
+    code('''
+        CUSTOM_IMAGE = None      # vd "/kaggle/input/<dataset>/ViChartX_png/area_chart/xxx.png"
+        CUSTOM_QUERY = "Trong giai đoạn 01/22 - 10/24, tháng nào thủy điện chiếm tỷ trọng thấp nhất?"
+        CUSTOM_LANG = "vi"
+        if CUSTOM_IMAGE:
+            o = get_orch(CUSTOM_LANG)
+            tr = TraceRecorder("custom", None, echo=False)
+            meta = o.extract_metadata(open_image(CUSTOM_IMAGE), tr)
+            print("RAW P1:\\n", tr.data["mllm_calls"][-1]["response"])
+            print("\\nMETADATA:", json.dumps(meta, ensure_ascii=False, indent=1))
+            q = o.classify_question(CUSTOM_QUERY, tr)
+            print("\\nP2:", q, "| luật:", rule_classify_question(CUSTOM_QUERY))
+            print("ROUTING:", o.route(meta, q, True))
+    '''),
+]
+
+
 def main() -> None:
     """Điểm vào: ghi mọi notebook ra thư mục đích."""
     p = argparse.ArgumentParser(description="Sinh notebook thí nghiệm.")

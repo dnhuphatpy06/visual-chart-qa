@@ -98,3 +98,51 @@ def test_runner_writes_all_outputs() -> None:
         assert len(lines) == 2, "resume không được chạy lại mẫu đã xong"
         ev = json.loads((out_dir / "eval.json").read_text(encoding="utf-8"))
         assert ev["overall_accuracy"] == 100.0
+
+
+def _orch(replies: list[str]):
+    """Orchestrator + MLLM giả cho các test metadata."""
+    from src.agent.orchestrator import ChartOrchestrator
+
+    mllm = ScriptedMLLM(replies)
+    return ChartOrchestrator(mllm, lang="vi"), mllm
+
+
+def test_metadata_retry_chart_type_when_json_broken() -> None:
+    """JSON hỏng (legend trộn dict/list): hỏi lại đúng một lần chỉ chart_type, rồi gộp vào metadata."""
+    broken = '```json\n{"chart_type": "treemap", "legend": {"A": "16%", "B", "C"}, "annotation_type": "annotated"}\n```'
+    orch, mllm = _orch([broken, '{"chart_type": "treemap"}'])
+    meta = orch.extract_metadata(IMG)
+    assert len(mllm.calls) == 2
+    assert meta["chart_type"] == "treemap" and meta["chart_type_canonical"] == "treemap"
+    # lượt gọi lại chỉ có prompt chart_type, kèm ảnh
+    assert "chart_type" in mllm.calls[1][0].text and len(mllm.calls[1][0].images) == 1
+    assert "legend" not in mllm.calls[1][0].text
+
+
+def test_metadata_retry_merges_existing_fields() -> None:
+    """JSON hợp lệ nhưng thiếu chart_type: giữ nguyên các trường đã có, chỉ bổ sung chart_type."""
+    orch, mllm = _orch(['{"title": "Doanh số", "legend": ["A", "B"], "annotation_type": "annotated"}', "area chart"])
+    meta = orch.extract_metadata(IMG)
+    assert len(mllm.calls) == 2
+    assert meta["chart_type"] == "area chart" and meta["chart_type_canonical"] == "area"
+    assert meta["title"] == "Doanh số" and meta["legend"] == ["A", "B"] and meta["annotation_type"] == "annotated"
+
+
+def test_metadata_no_retry_when_chart_type_present() -> None:
+    """Có chart_type thì chỉ một lượt gọi."""
+    orch, mllm = _orch(['{"chart_type": "biểu đồ tròn", "annotation_type": "unannotated"}'])
+    meta = orch.extract_metadata(IMG)
+    assert len(mllm.calls) == 1 and meta["chart_type_canonical"] == "pie"
+
+
+def test_metadata_retry_failure_is_not_fatal() -> None:
+    """Lượt hỏi lại cũng thất bại: không thử lần nữa, không ném lỗi, chart_type rỗng -> other."""
+    from src.agent.trace import TraceRecorder
+
+    orch, mllm = _orch(["không phải json", "???" * 40])
+    trace = TraceRecorder("t", None, echo=False)
+    meta = orch.extract_metadata(IMG, trace)
+    assert len(mllm.calls) == 2 and meta["chart_type"] == "" and meta["chart_type_canonical"] == "other"
+    stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
+    assert stage["chart_type_retry"]["chart_type"] == ""

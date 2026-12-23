@@ -58,6 +58,14 @@ Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đố
 Chỉ xuất đối tượng JSON.
 """
 
+CHART_TYPE_ONLY_PROMPT_EN = """Look at the chart image and identify its chart type.
+Return only a JSON object with a single key: {"chart_type": "<chart type>"}.
+"""
+
+CHART_TYPE_ONLY_PROMPT_VI = """Hãy nhìn ảnh biểu đồ và xác định loại biểu đồ.
+Chỉ trả về một đối tượng JSON với đúng một khóa: {"chart_type": "<loại biểu đồ>"}.
+"""
+
 _VOCAB_HINT_EN = 'For "chart_type", prefer one of: {vocab}.'
 _VOCAB_HINT_VI = 'Với "chart_type", ưu tiên dùng một trong các tên: {vocab}.'
 
@@ -109,6 +117,23 @@ def build_metadata_prompt(lang: str = "en", with_vocabulary: bool = True) -> str
         Prompt hoàn chỉnh.
     """
     base = METADATA_EXTRACTION_PROMPT_VI if lang == "vi" else METADATA_EXTRACTION_PROMPT_EN
+    if not with_vocabulary:
+        return base
+    hint = (_VOCAB_HINT_VI if lang == "vi" else _VOCAB_HINT_EN).format(vocab=chart_type_vocabulary(lang))
+    return base.rstrip() + "\n" + hint + "\n"
+
+
+def build_chart_type_prompt(lang: str = "en", with_vocabulary: bool = True) -> str:
+    """Dựng prompt chỉ hỏi `chart_type` (dùng khi JSON metadata thiếu trường này).
+
+    Args:
+        lang: "en" | "vi".
+        with_vocabulary: Nối danh sách tên loại biểu đồ chuẩn (như prompt metadata).
+
+    Returns:
+        Prompt hoàn chỉnh.
+    """
+    base = CHART_TYPE_ONLY_PROMPT_VI if lang == "vi" else CHART_TYPE_ONLY_PROMPT_EN
     if not with_vocabulary:
         return base
     hint = (_VOCAB_HINT_VI if lang == "vi" else _VOCAB_HINT_EN).format(vocab=chart_type_vocabulary(lang))
