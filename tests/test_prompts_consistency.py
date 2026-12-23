@@ -125,3 +125,33 @@ def test_toolsets() -> None:
     assert not tools_namespace("none")
     assert set(tools_namespace("basic")) == {"crop", "zoom"}
     assert len(tools_namespace("chart")) == 16
+
+
+def test_vi_chart_type_labels_are_canonical_and_shared() -> None:
+    """Nhãn trong prompt VI chuẩn hóa đúng khóa; prompt metadata và prompt gọi lại chart_type dùng cùng nhãn."""
+    from src.prompts.chart_types import canonicalize_chart_type
+    from src.prompts.metadata_prompt import (CHART_TYPE_LABELS_VI, CHART_TYPE_OTHER_LABEL_VI, METADATA_DEFAULTS,
+                                             build_chart_type_prompt, build_metadata_prompt)
+
+    for label, key, _cue in CHART_TYPE_LABELS_VI:
+        assert canonicalize_chart_type(label) == key, (label, key)
+        # model đôi khi vẫn thêm chữ "biểu đồ" hoặc "chart": vẫn phải chuẩn hóa đúng
+        assert canonicalize_chart_type(f"biểu đồ {label}") == key, label
+    assert canonicalize_chart_type(CHART_TYPE_OTHER_LABEL_VI) == "other"
+
+    p1, retry = build_metadata_prompt("vi"), build_chart_type_prompt("vi")
+    for label, _key, cue in CHART_TYPE_LABELS_VI:
+        line = f"- {label}: {cue}"
+        assert line in p1 and line in retry, label
+    assert "ưu tiên dùng một trong các tên" not in p1  # danh sách tên cũ không còn song song với nhãn mới
+    for key in METADATA_DEFAULTS:  # đổi dòng chart_type/legend không được làm mất khóa nào của N.1.3
+        assert f'"{key}"' in p1, key
+    assert p1.rstrip().endswith("Chỉ xuất đối tượng JSON.")
+
+
+def test_en_metadata_prompt_unchanged_by_vi_labels() -> None:
+    """Prompt tiếng Anh (bám paper) vẫn dùng danh sách tên cũ, không lẫn nhãn của bản VI."""
+    from src.prompts.metadata_prompt import build_metadata_prompt
+
+    p = build_metadata_prompt("en")
+    assert "prefer one of" in p and "Các loại biểu đồ" not in p
