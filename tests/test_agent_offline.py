@@ -179,7 +179,7 @@ def test_stall_watch_warns_repeatedly_then_stops() -> None:
 
     from src.experiments.runner import _StallWatch
 
-    out, err = io.StringIO(), io.StringIO()  # stderr giả không có fileno: phần stack bị bỏ qua, không làm hỏng test
+    out, err = io.StringIO(), io.StringIO()  # stderr giả không có fileno, như notebook: stack vẫn phải in được
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         w = _StallWatch("mau_cham", 0.05)
         time.sleep(0.4)
@@ -191,4 +191,5 @@ def test_stall_watch_warns_repeatedly_then_stops() -> None:
         time.sleep(0.15)
         off.stop()
     assert n_stop >= 2 and n_after == n_stop
+    assert "test_stall_watch_warns_repeatedly_then_stops" in out.getvalue()  # stack của luồng chính (đang ngủ trong test)
     assert "mau_tat" not in out.getvalue()

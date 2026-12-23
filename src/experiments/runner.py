@@ -22,11 +22,11 @@ Usage (trong notebook trên GPU Kaggle):
 
 from __future__ import annotations
 
-import faulthandler
 import json
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +47,9 @@ class _StallWatch:
     """Cảnh báo khi một mẫu chạy quá lâu: in sample_id và stack của mọi luồng để biết đang kẹt ở đâu.
 
     Chỉ chẩn đoán, không ngắt mẫu. Chạy bằng luồng timer nên vẫn in được khi luồng chính kẹt trong
-    `model.generate` / I/O (các lệnh gọi này nhả GIL). Lặp lại sau mỗi `after` giây đến khi `stop()`.
+    `model.generate` / I/O (các lệnh gọi này nhả GIL). Stack lấy bằng `sys._current_frames` (không cần
+    `fileno` của stderr như faulthandler, vốn không có trong notebook Kaggle) và in ra stdout.
+    Lặp lại sau mỗi `after` giây đến khi `stop()`.
     """
 
     def __init__(self, sample_id: str, after: float):
@@ -75,11 +77,10 @@ class _StallWatch:
         """In cảnh báo + stack rồi hẹn lần sau (trừ khi đã stop)."""
         if self._stopped:
             return
-        print(f"[stall] {self.sample_id} đã chạy {time.time() - self._t0:.0f}s chưa xong; stack các luồng:", flush=True)
-        try:
-            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
-        except Exception:  # noqa: BLE001 - stderr không có fileno (vd bị bắt output): bỏ qua phần stack
-            pass
+        head = f"[stall] {self.sample_id} đã chạy {time.time() - self._t0:.0f}s chưa xong; stack luồng chính (12 khung cuối):"
+        frame = sys._current_frames().get(threading.main_thread().ident)
+        stack = "".join(traceback.format_stack(frame)[-12:]) if frame is not None else "(không lấy được stack)\n"
+        print(head + "\n" + stack, flush=True)
         if not self._stopped:
             self._arm()
 

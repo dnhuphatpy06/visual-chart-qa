@@ -94,6 +94,8 @@ evaluation:
 runtime:
   # Kaggle giới hạn 12h/phiên: runner dừng sớm, ghi kết quả dở dang để chạy tiếp (--resume)
   max_runtime_hours: 11.0
+  # Mẫu chạy quá số giây này thì in sample_id + stack các luồng (lặp lại mỗi khoảng đó) để biết đang kẹt ở đâu; 0 = tắt
+  stall_warn_sec: 120
   # Số mẫu có trace chi tiết được nhúng vào report.html (toàn bộ trace vẫn lưu JSON)
   report_max_samples: 60
   verbose: true
