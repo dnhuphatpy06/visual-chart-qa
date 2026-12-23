@@ -40,27 +40,6 @@ from src.prompts.agent_prompt import build_agent_user_prompt
 from src.prompts.react_prompt import build_react_prompt
 
 
-def _jsonl_ids(path: Path) -> set[str]:
-    """Các sample_id đã có trong predictions.jsonl.
-
-    Args:
-        path: File JSONL.
-
-    Returns:
-        Tập id.
-    """
-    if not path.exists():
-        return set()
-    ids = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            try:
-                ids.add(json.loads(line)["sample_id"])
-            except (json.JSONDecodeError, KeyError):
-                continue
-    return ids
-
-
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     """Đọc JSONL.
 
@@ -153,6 +132,9 @@ def run_experiment(
     cfg: dict[str, Any] | None = None,
     run_name: str | None = None,
     write_report: bool = True,
+    resume_root: str | None = None,
+    log_every: int = 10,
+    worker_id: int | None = None,
 ) -> Path:
     """Chạy thí nghiệm và ghi kết quả.
 
@@ -164,6 +146,9 @@ def run_experiment(
         lang: "en" | "vi" | "auto" (None = project.language).
         limit: Chỉ chạy N mẫu đầu.
         resume: Bỏ qua mẫu đã có kết quả.
+        resume_root: Thư mục Output cũ. Khi đặt, kiểm tra dữ liệu và thử lại mẫu lỗi.
+        log_every: Khoảng cách giữa hai lần in tiến độ.
+        worker_id: GPU xử lý phân đoạn, tiến trình chính chịu trách nhiệm tổng hợp.
         overrides: Ghi đè cấu hình (vd {"agent": {"max_steps": 8}}).
         demo_samples: Số mẫu đầu in chi tiết từng bước (echo) ra màn hình.
         cfg: Cấu hình đã nạp (None = load_project_config()).
@@ -184,15 +169,35 @@ def run_experiment(
     lang = resolve_lang(lang, samples, ecfg)
     model_key = exp_model_key(exp, ecfg, model)
     out_dir = Path(out_root) / (run_name or f"{experiment}__{model_key}")
+    from .checkpoint import recover_rows, restore_checkpoint
+
+    if resume and worker_id is None:
+        restore_checkpoint(out_dir, resume_root)
     traces_dir, artifacts_dir = out_dir / "traces", out_dir / "artifacts"
     traces_dir.mkdir(parents=True, exist_ok=True)
-    pred_path = out_dir / "predictions.jsonl"
+    # Workers own separate journals but write disjoint sample IDs into the final trace tree.
+    worker = worker_id is not None
+    journal = out_dir / f"gpu{worker_id}" if worker else out_dir
+    journal.mkdir(exist_ok=True)
+    pred_path = journal / ("checkpoint.jsonl" if worker else "predictions.jsonl")
     if not resume and pred_path.exists():
         pred_path.unlink()
+    previous = recover_rows(pred_path, samples, experiment, model_key) if worker or resume_root else _read_jsonl(pred_path)
+    done = {row["sample_id"] for row in previous}
+    print(f"[{experiment}] {model_key} | {lang} | checkpoint {len(done)}/{len(samples)} | {out_dir}", flush=True)
+    if samples and all(s.sample_id in done for s in samples):
+        if not worker:
+            finalize_run(out_dir, ecfg, write_report=write_report)
+        print("Đã đủ mẫu, không cần nạp model.", flush=True)
+        return out_dir
+    print("Đang nạp model...", flush=True)
 
     if exp.get("system") == "chartagent":
         configure_from_config(ecfg, lang=lang)
     mllm = get_mllm(model_key, ecfg)
+    if worker and hasattr(mllm, "load"):
+        mllm.load()  # Fail once on a model load error instead of recording hundreds of bad rows.
+        print("Đã nạp model.", flush=True)
     system = build_system(exp, ecfg, mllm, lang=lang)
 
     from src.experiments.environment import environment_snapshot
@@ -211,19 +216,23 @@ def run_experiment(
         "environment": environment_snapshot(),
         "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-    (out_dir / "run_config.json").write_text(json.dumps(run_config, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    (journal / "run_config.json").write_text(json.dumps(run_config, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
 
-    done = _jsonl_ids(pred_path) if resume else set()
     budget_sec = float(ecfg.get("runtime", {}).get("max_runtime_hours", 11.0)) * 3600
     tol = float(ecfg.get("evaluation", {}).get("relative_tolerance", 0.05))
     t_start = time.time()
     todo = [s for s in samples if s.sample_id not in done]
     print(f"[{experiment}] model={model_key} lang={lang} samples={len(samples)} done={len(done)} todo={len(todo)} -> {out_dir}")
-    n_correct = n_run = 0
+    n_correct = sum(bool(r["correct"]) for r in previous)
+    n_run = len(done)
+    errors = 0
+    log_every = max(1, log_every)
     for i, s in enumerate(todo):
         if time.time() - t_start > budget_sec:
             print(f"[{experiment}] Hết thời gian cho phép ({budget_sec / 3600:.1f}h); chạy lại với resume=True để tiếp tục.")
             break
+        if i % log_every == 0:
+            print(f"[{experiment}] Bắt đầu {n_run + 1}/{len(samples)} | {s.source} | {s.sample_id}", flush=True)
         echo = i < demo_samples
         info = {"label": s.label, "image_path": s.image_path, "source": s.source, "chart_type_gt": s.chart_type,
                 "is_annotated": s.is_annotated, "lang": s.lang}
@@ -234,7 +243,7 @@ def run_experiment(
             from src.agent.types import SystemOutput
 
             out = SystemOutput(answer="", route="error", termination="error", error=f"{type(exc).__name__}: {exc}"[:800])
-        ok, atype = is_answer_correct(out.answer, s.label, tol)
+        ok, atype = is_answer_correct(out.answer, s.label, tol, lang=s.lang)
         rec = {
             **{k: v for k, v in s.to_dict().items() if k != "extra"},
             **out.to_record(),
@@ -251,10 +260,24 @@ def run_experiment(
             f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
         n_run += 1
         n_correct += int(ok)
-        if echo or (i + 1) % 10 == 0 or i == len(todo) - 1:
-            print(f"[{experiment}] {i + 1}/{len(todo)} {s.sample_id}: pred={out.answer!r} label={s.label!r} "
-                  f"{'OK' if ok else 'WRONG'} route={out.route} ({out.latency_sec}s) | running acc {100 * n_correct / max(1, n_run):.1f}%")
+        errors += int(bool(out.error) or out.termination == "error")
+        if echo or out.error or out.termination == "error" or (i + 1) % log_every == 0 or i == len(todo) - 1:
+            elapsed = time.time() - t_start
+            eta = elapsed / (i + 1) * (len(todo) - i - 1)
+            message = (f"[{experiment}] {n_run}/{len(samples)} ({n_run/len(samples):.1%}) "
+                       f"| phiên +{i+1} | {elapsed/60:.1f} phút | ETA {eta/60:.1f} phút "
+                       f"| acc {n_correct/n_run:.2%} | lỗi {errors} | {s.sample_id} "
+                       f"| pred={out.answer!r} label={s.label!r} {'OK' if ok else 'WRONG'} "
+                       f"| {out.route}/{out.termination} steps={out.steps} {out.latency_sec}s "
+                       f"{out.error or ''}")
+            print(message, flush=True)
+            if not worker:  # Parent captures the entire worker stream.
+                with (out_dir / "progress.log").open("a", encoding="utf-8") as log:
+                    log.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+    print(f"[{experiment}] Đã ghi {n_run}/{len(samples)} | lỗi phiên này {errors} | {pred_path}", flush=True)
 
+    if worker:
+        return out_dir
     finalize_run(out_dir, ecfg, write_report=write_report)
     if exp.get("system") == "chartagent":
         stats = dict(getattr(get_vision_registry(), "stats", {}) or {})

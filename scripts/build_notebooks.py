@@ -597,6 +597,112 @@ NOTEBOOKS["00_setup_and_tools_check.ipynb"] = [
 ]
 
 
+def vichartx_cells(cells):
+    """Apply ViChartX defaults to E3–E5 without changing other experiments."""
+    cells = cells.copy()
+    cells[0] = md("".join(cells[0]["source"]) + "\n\n**Kaggle** · Chọn GPU T4 x2 và bật Internet trước khi Run All.")
+    config = "".join(cells[1]["source"])
+    defaults = {
+        "SUBSET_NAME": '"vichartx_all"', "PER_TYPE": "0", "LANG": '"vi"',
+        "DEMO_SAMPLES": "0", "DATASET_HINT": '"ViChartX_annotation_test.json"',
+    }
+    lines = []
+    for line in config.splitlines():
+        key = line.partition(" = ")[0]
+        if key in defaults:
+            line = f"{key} = {defaults[key]}"
+        lines.append(line)
+    cells[1] = code("\n".join(lines) + """
+RESUME_ROOT = "/kaggle/input"  # tự tìm Output cũ, có thể chỉ rõ thư mục
+LOG_EVERY = 1                 # in mỗi N mẫu, luôn ghi từng dự đoán
+MAX_HOURS = 11.0               # chừa thời gian tạo báo cáo và lưu Output
+""")
+    cells[4] = code("subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', 'requirements.txt'], check=True)")
+    cells[6] = md("""
+        ## 2. ViChartX
+        Add Input → `phtinhnh/vichartx`. Mặc định lấy cả 1.100 câu. Đặt PER_TYPE = 10 để lấy
+        10 câu mỗi loại. Tạo lại manifest theo đường dẫn của phiên hiện tại.
+        Khi chấm, dấu phẩy là dấu thập phân, dấu chấm nhóm ba chữ số là hàng nghìn.
+        Phân biệt % với điểm phần trăm, quy đổi cùng đơn vị và giữ sai số tương đối 5% cho số.
+    """)
+    preview = "".join(cells[7]["source"])
+    cells[7] = code("""
+        from pathlib import Path
+        import pandas as pd
+        from src.data import load_chartx, save_manifest, select_subset
+        from src.evaluation.metrics import is_answer_correct
+
+        paths = list(Path(DATA_ROOT).rglob(DATASET_HINT))
+        if len(paths) != 1:
+            raise ValueError(f"Cần đúng một {DATASET_HINT}. Kiểm tra DATA_ROOT và Add Input: {paths}")
+        annotation = paths[0]
+        all_samples, stats = load_chartx(annotation, annotation.parent / "ViChartX_png", verbose=False)
+        print(annotation, stats, flush=True)
+        if not all_samples or stats["missing_image"] or stats["noisy"]:
+            raise ValueError("Kiểm tra nhãn và thư mục ViChartX_png trước khi chạy.")
+        samples = select_subset(all_samples, per_type=PER_TYPE or None, size=SIZE or None,
+                                only_unannotated=ONLY_UNANNOTATED, seed=SEED)
+        manifest_path = Path(MANIFEST_DIR) / f"{annotation.stem}_{SUBSET_NAME}.json"
+        save_manifest(samples, manifest_path)
+        print(f"{len(samples)} câu trên {len({s.image_path for s in samples})} ảnh | {manifest_path}")
+        for pred, label in [("0.449", "44,9%"), ("4957", "4,957 điểm %"), ("8160 tỷ VND", "8.160 tỷ đồng"),
+                            ("1000 tỷ đồng", "1 nghìn tỷ đồng"), ("5%", "5 điểm %")]:
+            print(pred, "↔", label, is_answer_correct(pred, label, lang=LANG))
+    """)
+    cells[7]["source"] += ["\n"] + _lines(preview[preview.index("df_samples ="):])
+    cells[11] = md("## 4. Demo tùy chọn\nĐặt DEMO_SAMPLES = 1 để xem trace. Mặc định bỏ qua để tránh chạy lại khi resume.")
+    cells[12] = code("".join(cells[12]["source"]).replace("in EXPERIMENTS:", "in EXPERIMENTS if DEMO_SAMPLES else []:"))
+    cells[5] = code("""
+        import json
+        from src.config import load_project_config
+        from src.experiments.environment import load_kaggle_secrets, require_gpu
+
+        for gpu in require_gpu(2):
+            print(gpu)
+        print("Secrets đã nạp:", load_kaggle_secrets())
+        cfg = load_project_config()
+    """)
+    cells[14] = md("""
+        ## 5. Chạy song song trên hai GPU T4
+        Chọn **Settings → Accelerator → GPU T4 x2**. Mỗi tiến trình nạp một model 4-bit.
+        GPU 0 nhận các vị trí chẵn, GPU 1 nhận vị trí lẻ sau khi cắt lô và áp dụng LIMIT.
+        Trong `/kaggle/working/results/<run>/`, mỗi thư mục `gpu0/`, `gpu1/` có manifest,
+        `checkpoint.jsonl` và `progress.log`. Trace và ảnh được lưu theo sample_id.
+
+        Chạy lại ô này để tiếp tục. Sang phiên mới, lưu Output và Add Input → Notebook Output
+        của phiên cũ (giữ cả thư mục results), giữ nguyên cấu hình và tập mẫu.
+        Nếu có nhiều bản, đặt RESUME_ROOT trỏ tới Output mới nhất. Mẫu lỗi sẽ được thử lại.
+        Khi đủ mẫu, tự gộp theo thứ tự manifest thành một predictions.jsonl cho notebook 08.
+        Nếu phiên bị xóa trước khi lưu Output, phần chưa lưu có thể mất.
+    """)
+    cells[15] = code("""
+        from src.experiments import release_mllm
+        from src.experiments.dual_gpu import run_dual_gpu
+
+        release_mllm()  # giải phóng model demo trước khi khởi động hai tiến trình
+        batch_samples = samples[START_IDX:END_IDX][:LIMIT]
+        if not batch_samples or (LIMIT is not None and LIMIT <= 0):
+            raise ValueError("Kiểm tra START_IDX, END_IDX và LIMIT")
+        shard_tag = f"__{START_IDX}_{END_IDX or 'end'}" if (START_IDX or END_IDX is not None) else ""
+        run_dirs = {}
+        for name in EXPERIMENTS:
+            result = run_dual_gpu(name, batch_samples, cfg=cfg, out_root=OUT_ROOT, resume_root=RESUME_ROOT,
+                                  model=MODEL, lang=LANG, overrides=OVERRIDES, log_every=LOG_EVERY,
+                                  max_hours=MAX_HOURS, shard_tag=shard_tag)
+            if result is None:
+                break
+            run_dirs[name] = result
+        run_dirs
+    """)
+    cells[18] = code("".join(cells[18]["source"]).replace('preds[preds["correct"] == flag]', 'preds[(preds["correct"] == flag) & preds["error"].isna()]'))
+    return cells
+
+
+for filename in list(NOTEBOOKS):
+    if filename.startswith(("03_", "04_", "05_")):
+        NOTEBOOKS[filename] = vichartx_cells(NOTEBOOKS[filename])
+
+
 def main() -> None:
     """Điểm vào: ghi mọi notebook ra thư mục đích."""
     p = argparse.ArgumentParser(description="Sinh notebook thí nghiệm.")
