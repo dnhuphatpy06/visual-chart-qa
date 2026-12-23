@@ -77,9 +77,9 @@ Chỉ trả về một đối tượng JSON với đúng một khóa: {"chart_ty
 CHART_TYPE_LABELS_VI: tuple[tuple[str, str], ...] = (
     ("bar_vertical", "các cột chữ nhật ĐỨNG, RỜI NHAU (có khe hở), mọc từ trục hoành lên, một trục giá trị; cột nhóm đặt nhiều cột cạnh nhau. Cột 3D phối cảnh và histogram (cột liền sát, trục hoành ghi các khoảng giá trị) cũng ghi bar_vertical."),
     ("bar_horizontal", "như bar_vertical nhưng các thanh NẰM NGANG: hạng mục ghi ở trục tung, độ dài thanh theo trục hoành."),
-    ("bar_stacked", "như bar_vertical (đứng hoặc ngang) nhưng mỗi cột chia thành các đoạn màu xếp chồng lên nhau (kể cả chồng 100%)."),
+    ("bar_stacked", "như bar_vertical (đứng hoặc ngang) nhưng mỗi cột chia thành các đoạn màu xếp chồng lên nhau (kể cả chồng 100%, nhưng vẫn là các cột RỜI NHAU có khe hở)."),
     ("line", "một hay nhiều đường nối các điểm theo trục hoành có thứ tự, KHÔNG tô màu vùng bên dưới."),
-    ("area", "đường có TÔ KÍN vùng bên dưới, vùng liền mạch theo trục hoành (có thể xếp chồng nhiều lớp)."),
+    ("area", "đường có TÔ KÍN vùng bên dưới, vùng liền mạch theo trục hoành (có thể xếp chồng nhiều lớp, kể cả miền chồng 100%); các mốc trên trục hoành có thể cách nhau không đều (vd 1990, 1991, 1995, 1997...)."),
     ("pie", "hình tròn chia thành các miếng. Vành khuyên (donut, RỖNG ở giữa, có thể nhiều vòng) cũng ghi pie."),
     ("rose", "hoa hồng (Nightingale) / hoa gió: các MÚI QUẠT hoặc thanh cong TÔ ĐẶC (có thể xếp chồng nhiều màu) tỏa từ tâm ra ngoài, mỗi múi có bán kính khác nhau; lưới nền là các VÒNG TRÒN đồng tâm, thường có nhãn hướng (N, E, S, W) hoặc độ; KHÔNG có đường nối các múi."),
     ("radar", "mạng nhện: nhiều trục tỏa ra từ một tâm, lưới nền là các ĐA GIÁC đồng tâm; giá trị của mỗi chuỗi trên các trục được NỐI bằng một đường (liền hoặc đứt nét, có thể có điểm đánh dấu, có thể tô màu), nhiều chuỗi chồng lên nhau là bình thường."),
@@ -95,7 +95,7 @@ CHART_TYPE_LABELS_VI: tuple[tuple[str, str], ...] = (
 CHART_TYPE_OTHER_LABEL_VI = "other"
 
 CHART_TYPE_CONFUSIONS_VI: tuple[str, ...] = (
-    "area và bar_stacked: biên trên của mỗi lớp area là đường gấp khúc/lượn nối các mốc liên tiếp trên trục hoành, vùng tô liền mạch, không khe hở; bar_stacked là các khối chữ nhật tách nhau bởi khe hở.",
+    "area và bar_stacked: ranh giới giữa các lớp area là đường gấp khúc/lượn nối các mốc liên tiếp trên trục hoành, hai lớp kề nhau chia chung một đường biên, vùng tô liền mạch, không có khối chữ nhật riêng rẽ (kể cả khi trục tung là 0-100%); bar_stacked là các khối chữ nhật tách nhau bởi khe hở.",
     "area và line: có tô vùng bên dưới đường thì là area. Chỉ có dải/ô màu đánh dấu giai đoạn (không phải vùng dưới đường) thì vẫn là line.",
     "radar và rose: có ĐƯỜNG nối giá trị giữa các trục (kể cả đường đứt nét) thì là radar, dù lưới nền là đa giác; rose không có đường nối, chỉ có các múi quạt/thanh cong tô đặc trên lưới vòng tròn.",
     "bar_vertical và bar_horizontal: thanh mọc lên từ trục hoành thì là bar_vertical; thanh nằm ngang, hạng mục ở trục tung thì là bar_horizontal.",
