@@ -138,8 +138,10 @@ SETUP_CODE = code('''
         pass
     if not os.path.exists(REPO_DIR):
         subprocess.run(["git", "clone", "--depth", "1", "-b", BRANCH, url, REPO_DIR], check=True)
-    else:
-        subprocess.run(["git", "-C", REPO_DIR, "pull", "--ff-only"], check=False)
+    else:  # thư mục đã có từ phiên trước: lấy đúng nhánh BRANCH (pull thường không đổi nhánh)
+        subprocess.run(["git", "-C", REPO_DIR, "remote", "set-url", "origin", url], check=False)
+        subprocess.run(["git", "-C", REPO_DIR, "fetch", "--depth", "1", "origin", BRANCH], check=True)
+        subprocess.run(["git", "-C", REPO_DIR, "checkout", "-B", BRANCH, "FETCH_HEAD"], check=True)
     os.chdir(REPO_DIR)
     sys.path.insert(0, REPO_DIR)
     print("Code tại:", REPO_DIR)
@@ -684,24 +686,23 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
     config_cell(["E6_chartagent"], subset_name="p1_all", per_type=0, extra='''
         # ViChartX có 224 ảnh (12 loại, ít nhất 10 ảnh/loại, mỗi ảnh có cả bản co_so_lieu và khong_so_lieu). PER_TYPE = 0 giữ
         # MỌI câu hỏi để chọn ảnh theo loại không bị thiếu; chọn mẫu P1/P2 do N_PER_TYPE_P1 / MAX_P2 bên dưới quyết định.
+        BRANCH = "fix/oom_chartagent"      # notebook này chạy code của nhánh này (các notebook khác dùng main)
+        # Chỉ chạy các loại này (tên `source` trong manifest ViChartX; multi-axes = combination). None = mọi loại.
+        P1_TYPES = ["bar_chart", "line_chart", "area_chart", "multi-axes"]
         N_PER_TYPE_P1 = 10                 # số ảnh mỗi loại để thử P1 (xen kẽ có/không in số); 10 = hết ảnh của loại ít nhất
-        MAX_P1 = 120                       # trần tổng số ảnh P1 = 12 loại x 10; ~40s/ảnh => khoảng 80 phút cho một lượt chạy
+        MAX_P1 = 40                        # trần tổng số ảnh P1 = 4 loại x 10; ~40s/ảnh => khoảng 25-30 phút
         MAX_P2 = 200                       # trần số câu hỏi P2, lấy NGẪU NHIÊN (SEED) trên toàn bộ manifest; gọi văn bản, nhanh
         WITH_VOCABULARY = True             # nối danh sách tên loại biểu đồ vào P1 (bổ sung của đồ án)
         QUESTION_CLASSIFIER = "llm"        # "llm" | "rule" (P2)
         SPLIT_CLASSIFICATION = False       # True = tách lời gọi: lượt ngắn (chart_type + annotation_type) rồi lượt metadata
-        DISAMBIGUATE_AREA_STACKED = True   # True = khi ra area/bar_stacked, gọi thêm một lượt ngắn chỉ chọn giữa hai nhãn
+        DISAMBIGUATE_AREA_STACKED = False  # True = khi ra area/bar_stacked, gọi thêm một lượt ngắn chỉ chọn giữa hai nhãn (tạm tắt)
         METADATA_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P1 để thử nghiệm (None = dùng prompt trong repo)
         QUESTION_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P2, phải chứa {query}
         # Chạy lại CHỈ các ảnh P1 còn sai loại biểu đồ sau lần retest trước, để thử prompt hiện tại.
         # Khóa = số thứ tự [i/120] trong log lần chạy đầy đủ, giá trị = loại gốc (dùng để kiểm tra khớp thứ tự).
         # Thứ tự chỉ ổn định khi giữ nguyên SEED, SUBSET_NAME, N_PER_TYPE_P1, MAX_P1 và dataset. None = chạy toàn bộ.
-        RETEST_WRONG = {
-            3: "area", 4: "area", 7: "area",                       # area -> bar_stacked
-            61: "combination", 64: "combination", 69: "combination",  # combination -> bar_vertical / line
-            37: "heatmap",                                         # heatmap -> bar_vertical
-            26: "box",                                             # box -> bar_horizontal (sai mới ở lần retest trước)
-        }
+        # Lọc theo P1_TYPES làm đổi thứ tự so với lần chạy đủ 12 loại, nên khóa [i/120] không còn khớp: PHẢI để None.
+        RETEST_WRONG = None
     '''),
     SETUP_MD, SETUP_CODE, PIP_CODE, ENV_CODE, DATA_MD, DATA_CODE,
     md('''
@@ -712,6 +713,11 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         import time
         from dataclasses import replace
         import torch
+        if P1_TYPES:                                            # chỉ giữ các loại cần thử; P1, P2 và routing cùng dùng `samples`
+            samples = [s for s in samples if s.source in P1_TYPES]
+            missing = sorted(set(P1_TYPES) - {s.source for s in samples})
+            assert not missing, f"P1_TYPES không có trong manifest: {missing}"
+            print(f"Lọc theo P1_TYPES: {len(samples)} câu hỏi thuộc {sorted({s.source for s in samples})}")
         from src.agent.orchestrator import ChartOrchestrator, rule_classify_question
         from src.agent.trace import TraceRecorder
         from src.experiments import get_mllm
