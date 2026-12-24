@@ -690,6 +690,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         WITH_VOCABULARY = True             # nối danh sách tên loại biểu đồ vào P1 (bổ sung của đồ án)
         QUESTION_CLASSIFIER = "llm"        # "llm" | "rule" (P2)
         SPLIT_CLASSIFICATION = False       # True = tách lời gọi: lượt ngắn (chart_type + annotation_type) rồi lượt metadata
+        DISAMBIGUATE_AREA_STACKED = True   # True = khi ra area/bar_stacked, gọi thêm một lượt ngắn chỉ chọn giữa hai nhãn
         METADATA_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P1 để thử nghiệm (None = dùng prompt trong repo)
         QUESTION_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P2, phải chứa {query}
         # Chạy lại CHỈ các ảnh P1 còn sai loại biểu đồ sau lần retest trước, để thử prompt hiện tại.
@@ -734,7 +735,8 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             if lang not in _orch:
                 o = ChartOrchestrator(mllm, lang=lang, question_classifier=QUESTION_CLASSIFIER,
                                       image_max_side=cfg["agent"].get("tool_image_max_side"),
-                                      split_classification=SPLIT_CLASSIFICATION)
+                                      split_classification=SPLIT_CLASSIFICATION,
+                                      disambiguate_area_stacked=DISAMBIGUATE_AREA_STACKED)
                 base = get_prompts(lang)
                 meta_prompt = METADATA_PROMPT_OVERRIDE or build_metadata_prompt(lang, with_vocabulary=WITH_VOCABULARY)
                 o.prompts = replace(base, metadata_extraction=meta_prompt,
@@ -753,6 +755,8 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             print("===== P1 metadata =====\\n" + o.prompts.metadata_extraction)
             if SPLIT_CLASSIFICATION:
                 print("\\n===== P1a classify (lượt ngắn) =====\\n" + o.prompts.classify)
+            if DISAMBIGUATE_AREA_STACKED:
+                print("\\n===== P1b phân biệt area / bar_stacked =====\\n" + o.prompts.area_vs_stacked)
             print("\\n===== P2 question_type =====\\n" + o.prompts.question_type)
     '''),
     md('''
@@ -811,6 +815,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             raw = (by_purpose.get("metadata") or (calls[-1] if calls else {})).get("response", "")
             raw_cls = (by_purpose.get("classify") or {}).get("response", "")
             lat_cls = (by_purpose.get("classify") or {}).get("latency_sec")
+            lat_dis = (by_purpose.get("disambiguate") or {}).get("latency_sec")
             st = next((x for x in trace.data["stages"] if x["name"] == "metadata"), {})
             gt_key = canonicalize_chart_type(s.chart_type or s.source)
             gt_annot = "annotated" if s.is_annotated else ("unannotated" if s.is_annotated is False else "?")
@@ -821,6 +826,9 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
                    "parse_ok": st.get("parse_ok"), "retried": bool(st.get("chart_type_retry")), "n_legend": len((meta or {}).get("legend") or []),
                    "classify_parse_ok": st.get("classify_parse_ok"), "classify_fallback": st.get("classify_fallback"),
                    "classify_s": round(lat_cls, 1) if isinstance(lat_cls, (int, float)) else None,
+                   "disamb": (st.get("disambiguation") or {}).get("from") and
+                             f"{st['disambiguation']['from']}->{st['disambiguation']['to']}",
+                   "disamb_s": round(lat_dis, 1) if isinstance(lat_dis, (int, float)) else None,
                    "latency_s": round(dt, 1), "error": err}
             row["type_tier"] = type_error_tier(row["gt_type"], row["pred_type"])
             row["routing_ok"] = routing_ok(row["gt_type"], row["pred_type"])
@@ -831,7 +839,8 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             p1_meta[s.sample_id] = {"meta": meta, "raw": raw, "raw_cls": raw_cls, "sample": s}
             print(f"[{i}/{n_p1_full}] {row['gt_type']:<22} -> {str(row['pred_type_raw'])[:34]:<34} "
                   f"type={'OK' if row['type_ok'] else 'X '} route={'OK' if row['routing_ok'] else 'X '} fam={'OK' if row['family_ok'] else 'X '} "
-                  f"annot={'OK' if row['annot_ok'] else 'X '} {row['latency_s']}s")
+                  f"annot={'OK' if row['annot_ok'] else 'X '} {row['latency_s']}s"
+                  + (f"  [phân biệt {row['disamb']}]" if row["disamb"] else ""))
         df_p1 = pd.DataFrame(p1_rows)
         print("VRAM đỉnh:", vram())
     '''),
@@ -843,6 +852,11 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         print(f"đúng lớp routing: {df_p1['routing_ok'].mean():.0%}   (cùng nhóm tool + ICL; histogram≡bar_vertical, ring≡pie)")
         print(f"đúng annot    : {df_p1['annot_ok'].mean():.0%}   (quyết định routing)")
         print(f"thời gian TB  : {df_p1['latency_s'].mean():.1f}s/ảnh")
+        if DISAMBIGUATE_AREA_STACKED:
+            dis = df_p1[df_p1["disamb"].notna() & (df_p1["disamb"] != "")]
+            changed = dis[dis["disamb"].str.split("->").str[0] != dis["disamb"].str.split("->").str[1]]
+            print(f"lượt phân biệt area/bar_stacked: chạy {len(dis)}/{len(df_p1)} ảnh | đổi nhãn {len(changed)} | "
+                  f"{dis['disamb_s'].mean():.1f}s/lượt" if len(dis) else "lượt phân biệt area/bar_stacked: không ảnh nào chạy")
         if SPLIT_CLASSIFICATION:
             print(f"lượt phân loại: parse OK {df_p1['classify_parse_ok'].fillna(False).mean():.0%} | "
                   f"lùi về một lượt {int(df_p1['classify_fallback'].fillna(False).sum())}/{len(df_p1)} | "

@@ -11,6 +11,8 @@
 - `build_classification_prompt` + `build_metadata_given_class_prompt`: chế độ TÁCH LỜI GỌI (opt-in,
   `agent.split_classification`): lượt 1 chỉ hỏi `chart_type` + `annotation_type` (JSON rất ngắn), lượt 2 trích
   phần metadata còn lại với hai giá trị đã biết (không còn phải ghi lại hai khóa đó).
+- `build_area_stacked_prompt`: lượt phân biệt area <-> bar_stacked (opt-in, `agent.disambiguate_area_stacked`), chỉ gọi khi
+  lượt phân loại chính trả một trong hai nhãn này.
 - `METADATA_DEFAULTS`: giá trị mặc định khi model bỏ sót khóa.
 
 Usage:
@@ -94,7 +96,7 @@ CHART_TYPE_STEPS_VI: tuple[tuple[str, tuple[tuple[str | None, str], ...]], ...] 
             ("heatmap", "lưới ô chữ nhật BẰNG NHAU phủ kín vùng vẽ theo hàng và cột, màu đậm nhạt thể hiện giá trị; thường có thang màu ở bên cạnh. CẢ HAI trục đều ghi tên hạng mục hoặc mốc, KHÔNG có trục giá trị để đo chiều cao. Không có ô nào cao hay dài hơn ô khác, phía trên các ô không có khoảng trống; giá trị đọc theo MÀU, không theo chiều dài. Số (nếu có in) nằm trong ô."),
             ("box", "hộp hoặc đoạn thẳng đứng có vạch ngang trung vị và râu, theo nhóm. Hộp LƠ LỬNG trong vùng vẽ, không nhất thiết mọc từ trục hoành: giữa đáy hộp hoặc đầu râu dưới và trục hoành thường có khoảng trống, mỗi hộp bắt đầu ở một độ cao khác nhau."),
             ("candlestick", "thân nến và bấc theo thời gian (mở, cao, thấp, đóng)."),
-            ("combination", "trong cùng một vùng vẽ có từ HAI loại hình dạng dữ liệu KHÁC NHAU (cột + đường, cột + điểm, đường + miền tô...), dù chỉ có MỘT trục tung; HOẶC có hai trục tung trái và phải với thang số khác nhau. Trước khi chọn bar hay line phải kiểm tra: có cột thì tìm thêm đường hoặc điểm; có đường thì tìm thêm cột; nhìn thêm trục phải và chú giải. Toàn cột hoặc toàn đường thì KHÔNG phải combination. Đường lưới, đường tham chiếu và râu sai số không tính."),
+            ("combination", "có HAI trục tung trái và phải với thang số khác nhau. Trước khi chọn bar hay line phải kiểm tra: có cột thì tìm thêm đường hoặc điểm; có đường thì tìm thêm cột; nhìn thêm trục phải và chú giải. Toàn cột hoặc toàn đường thì KHÔNG phải combination. Đường lưới, đường tham chiếu và râu sai số không tính."),
             ("area", "hình chữ nhật của vùng vẽ được chia thành các MẢNG MÀU LIỀN nhau, trải ngang theo trục hoành, KHÔNG có khe hở; ranh giới giữa các mảng (và mép trên cùng) là những đường gấp khúc hoặc cong, thường XIÊN. Điểm gấp khúc trên các đường này nằm THẲNG HÀNG theo chiều dọc, tại cùng các mốc trên trục hoành. Nhãn trục hoành nằm đúng tại các điểm gấp khúc: nhãn đầu tiên SÁT MÉP TRÁI và nhãn cuối cùng SÁT MÉP PHẢI của vùng vẽ (mốc có thể cách nhau không đều, vd 2020, 2021, 2022, 2023 hoặc 2010, 2015, 2020, 2021). Chồng nhiều lớp, kể cả chồng 100% (trục tung 0%-100%), vẫn là area, KHÔNG phải bar_stacked; mảng trên cùng có thể không chạm 100%."),
             ("line", "chỉ có đường (có hoặc không có điểm đánh dấu), không tô vùng bên dưới; nhiều đường trên cùng một trục vẫn là line. Dải màu đánh dấu giai đoạn không tính là tô vùng. Số (nếu có in) nằm cạnh các điểm."),
             ("bubble", "các hình tròn rời, kích thước thay đổi theo giá trị. Số (nếu có in) nằm trong hoặc cạnh bong bóng."),
@@ -330,6 +332,53 @@ def build_classification_prompt(lang: str = "en", with_vocabulary: bool = True) 
     if not with_vocabulary:
         return _CLASSIFY_PROMPT_EN
     return _CLASSIFY_PROMPT_EN.rstrip() + "\n" + _VOCAB_HINT_EN.format(vocab=chart_type_vocabulary(lang)) + "\n"
+
+
+# ----------------------------------------------------------------------------------------------
+# Lượt phân biệt area <-> bar_stacked (opt-in, `agent.disambiguate_area_stacked`)
+# ----------------------------------------------------------------------------------------------
+# Lý do: miền chồng 100% ít mốc (3-7 mốc, biên giữa các lớp gần phẳng) trông như các dải ngang của cột chồng, nên lượt
+# phân loại 17 nhãn hay ghi bar_stacked. Lượt này chỉ hỏi chọn 1 trong 2 nhãn và buộc model trả lời hai câu hỏi hình dạng
+# (JSON "continuous", "slanted") TRƯỚC khi chọn nhãn: tự thân là một chuỗi suy luận ngắn, dễ hơn chọn 1 trong 17 nhãn.
+AREA_STACKED_LABELS: tuple[str, str] = ("area", "bar_stacked")
+
+_AREA_STACKED_PROMPT_VI = """Hướng dẫn:
+Ảnh là biểu đồ có nhiều lớp màu xếp chồng lên nhau. Chỉ cần phân biệt hai khả năng:
+- "area": biểu đồ miền chồng.
+- "bar_stacked": biểu đồ cột chồng.
+Nhìn HÌNH DẠNG, trả lời hai câu hỏi (true/false) rồi chọn nhãn:
+1. "continuous": giữa hai mốc liền nhau trên trục hoành, vùng màu có LIỀN MẠCH, không có khe trắng (nền) xen giữa các mốc không? Trục hoành chỉ ghi vài mốc (vd 2020, 2021, 2022, 2023) mà vùng màu vẫn trải liền qua khoảng giữa các mốc thì là true. Với cột chồng ngang, khe trắng nằm giữa các thanh theo chiều dọc.
+2. "slanted": ranh giới giữa các lớp màu có đoạn XIÊN (gấp khúc hoặc cong) nối từ mốc này sang mốc kế tiếp không? Cột chồng thì ranh giới giữa các đoạn luôn nằm NGANG và chỉ nằm trong từng cột riêng.
+Chọn nhãn:
+- "continuous" là true hoặc "slanted" là true: "area".
+- Cả hai đều false (các khối chữ nhật riêng, có khe trắng, ranh giới ngang): "bar_stacked".
+Chỉ xuất một đối tượng JSON, đúng dạng {"continuous": true hoặc false, "slanted": true hoặc false, "chart_type": "area" hoặc "bar_stacked"}.
+"""
+
+_AREA_STACKED_PROMPT_EN = """Instruction:
+The image is a chart with several stacked colored layers. You only need to tell two possibilities apart:
+- "area": a stacked area chart.
+- "bar_stacked": a stacked bar chart.
+Look at the SHAPE, answer two questions (true/false), then choose the label:
+1. "continuous": between two consecutive ticks of the horizontal axis, is the colored region CONTINUOUS, with no white (background) gap between ticks? The axis may label only a few ticks (e.g. 2020, 2021, 2022, 2023) and the region still runs continuously between them: that is true. For horizontal stacked bars, the gaps lie between the bars vertically.
+2. "slanted": do the boundaries between layers have SLANTED segments (polyline or curve) joining one tick to the next? In a stacked bar chart the boundaries between segments are always HORIZONTAL and stay inside each separate bar.
+Choose the label:
+- "continuous" is true or "slanted" is true: "area".
+- Both false (separate rectangles, white gaps, horizontal boundaries): "bar_stacked".
+Output only one JSON object, exactly {"continuous": true or false, "slanted": true or false, "chart_type": "area" or "bar_stacked"}.
+"""
+
+
+def build_area_stacked_prompt(lang: str = "en") -> str:
+    """Dựng prompt lượt phân biệt area <-> bar_stacked.
+
+    Args:
+        lang: "en" | "vi".
+
+    Returns:
+        Prompt hoàn chỉnh (model trả JSON có khóa `continuous`, `slanted`, `chart_type`).
+    """
+    return _AREA_STACKED_PROMPT_VI if lang == "vi" else _AREA_STACKED_PROMPT_EN
 
 
 def build_metadata_given_class_prompt(lang: str, chart_type: str, annotation_type: str) -> str:

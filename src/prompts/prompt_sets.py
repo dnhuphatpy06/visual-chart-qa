@@ -39,6 +39,7 @@ class PromptSet:
         chart_type_only: Prompt chỉ hỏi `chart_type` (gọi lại một lần khi JSON metadata thiếu trường này).
         classify: Prompt phân loại ngắn (chỉ `chart_type` + `annotation_type`), dùng khi bật tách lời gọi.
         metadata_given_class: Hàm `(chart_type, annotation_type) -> prompt` metadata cho lượt 2 của chế độ tách lời gọi.
+        area_vs_stacked: Prompt lượt phân biệt area <-> bar_stacked (bật bằng `agent.disambiguate_area_stacked`).
     """
 
     lang: str
@@ -52,6 +53,7 @@ class PromptSet:
     chart_type_only: str = ""
     classify: str = ""
     metadata_given_class: Callable[[str, str], str] | None = None
+    area_vs_stacked: str = ""
 
     @property
     def baseline_zeroshot(self) -> str:
@@ -149,6 +151,7 @@ _PROMPT_SETS = {
         chart_type_only=mp.build_chart_type_prompt("en"),
         classify=mp.build_classification_prompt("en"),
         metadata_given_class=lambda ct, an: mp.build_metadata_given_class_prompt("en", ct, an),
+        area_vs_stacked=mp.build_area_stacked_prompt("en"),
     ),
     "vi": PromptSet(
         lang="vi",
@@ -162,6 +165,7 @@ _PROMPT_SETS = {
         chart_type_only=mp.build_chart_type_prompt("vi"),
         classify=mp.build_classification_prompt("vi"),
         metadata_given_class=lambda ct, an: mp.build_metadata_given_class_prompt("vi", ct, an),
+        area_vs_stacked=mp.build_area_stacked_prompt("vi"),
     ),
 }
 
