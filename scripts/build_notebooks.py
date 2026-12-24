@@ -692,6 +692,15 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         SPLIT_CLASSIFICATION = False       # True = tách lời gọi: lượt ngắn (chart_type + annotation_type) rồi lượt metadata
         METADATA_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P1 để thử nghiệm (None = dùng prompt trong repo)
         QUESTION_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P2, phải chứa {query}
+        # Chạy lại CHỈ các ảnh P1 còn sai loại biểu đồ sau lần retest trước, để thử prompt hiện tại.
+        # Khóa = số thứ tự [i/120] trong log lần chạy đầy đủ, giá trị = loại gốc (dùng để kiểm tra khớp thứ tự).
+        # Thứ tự chỉ ổn định khi giữ nguyên SEED, SUBSET_NAME, N_PER_TYPE_P1, MAX_P1 và dataset. None = chạy toàn bộ.
+        RETEST_WRONG = {
+            3: "area", 4: "area", 7: "area",                       # area -> bar_stacked
+            61: "combination", 64: "combination", 69: "combination",  # combination -> bar_vertical / line
+            37: "heatmap",                                         # heatmap -> bar_vertical
+            26: "box",                                             # box -> bar_horizontal (sai mới ở lần retest trước)
+        }
     '''),
     SETUP_MD, SETUP_CODE, PIP_CODE, ENV_CODE, DATA_MD, DATA_CODE,
     md('''
@@ -775,10 +784,19 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             order += ann[len(unann):] + unann[len(ann):]
             p1_samples += order[:N_PER_TYPE_P1]
         p1_samples = p1_samples[:MAX_P1]
-        print(f"P1: {len(p1_samples)} ảnh thuộc {len({s.source for s in p1_samples})} loại")
+        n_p1_full = len(p1_samples)
+        p1_idx = list(range(1, n_p1_full + 1))                 # số thứ tự gốc (1-based), khớp log lần chạy đầy đủ
+        if RETEST_WRONG:                                       # chỉ chạy lại các ảnh sai ở lần trước
+            for k, t in RETEST_WRONG.items():                  # thứ tự lệch (đổi seed/dataset/tham số) thì dừng ngay
+                assert k <= n_p1_full and canonicalize_chart_type(p1_samples[k - 1].chart_type or p1_samples[k - 1].source) == t, \\
+                    f"RETEST_WRONG[{k}]={t!r} không khớp mẫu thứ {k} ({p1_samples[k - 1].source}); thứ tự P1 đã thay đổi"
+            p1_idx = sorted(RETEST_WRONG)
+            p1_samples = [p1_samples[k - 1] for k in p1_idx]
+        print(f"P1: {len(p1_samples)}/{n_p1_full} ảnh thuộc {len({s.source for s in p1_samples})} loại"
+              + (" (chỉ các mẫu sai lần trước)" if RETEST_WRONG else ""))
 
         p1_rows, p1_meta = [], {}
-        for i, s in enumerate(p1_samples):
+        for i, s in zip(p1_idx, p1_samples):
             img = open_image(s.image_path)
             trace = TraceRecorder(s.sample_id, None, echo=False)
             t0 = time.perf_counter()
@@ -811,7 +829,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             row["annot_ok"] = row["pred_annot"] == row["gt_annot"]
             p1_rows.append(row)
             p1_meta[s.sample_id] = {"meta": meta, "raw": raw, "raw_cls": raw_cls, "sample": s}
-            print(f"[{i + 1}/{len(p1_samples)}] {row['gt_type']:<22} -> {str(row['pred_type_raw'])[:34]:<34} "
+            print(f"[{i}/{n_p1_full}] {row['gt_type']:<22} -> {str(row['pred_type_raw'])[:34]:<34} "
                   f"type={'OK' if row['type_ok'] else 'X '} route={'OK' if row['routing_ok'] else 'X '} fam={'OK' if row['family_ok'] else 'X '} "
                   f"annot={'OK' if row['annot_ok'] else 'X '} {row['latency_s']}s")
         df_p1 = pd.DataFrame(p1_rows)
