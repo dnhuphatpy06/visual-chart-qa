@@ -69,62 +69,90 @@ CHART_TYPE_ONLY_PROMPT_VI = """Hãy nhìn ảnh biểu đồ và xác định lo
 Chỉ trả về một đối tượng JSON với đúng một khóa: {"chart_type": "<loại biểu đồ>"}.
 """
 
-# Nhãn loại biểu đồ cho prompt tiếng Việt: (khóa chuẩn trong chart_types.py, dấu hiệu nhận dạng).
-# Nhãn model ghi CHÍNH LÀ khóa chuẩn (bar_vertical, bar_stacked, combination...), nên không cần bước đổi tên;
-# `canonicalize_chart_type` vẫn chạy làm lưới an toàn (model ghi "bar vertical", "biểu đồ pie"...).
+# Quy trình phân loại loại biểu đồ cho prompt tiếng Việt, chia theo BƯỚC và kiểm tra lần lượt (gặp điều kiện
+# đúng đầu tiên thì chọn nhãn đó và dừng). Thứ tự bước chính là cách xử lý các ca dễ nhầm (treemap trước cột,
+# radar/rose trước pie, combination trước line/cột, area trước cột chồng...), nên không cần danh sách "ca dễ nhầm" riêng.
+# Mỗi phần tử của một bước là (khóa, dấu hiệu) hoặc (None, dòng ghi chú). Nhãn model ghi CHÍNH LÀ khóa chuẩn
+# (bar_vertical, bar_stacked, combination...), nên không cần bước đổi tên; `canonicalize_chart_type` vẫn chạy làm
+# lưới an toàn (model ghi "bar vertical", "biểu đồ pie"...).
 # Mỗi khóa là một lớp routing: các loại cùng nhóm tool và cùng ICL (histogram, bar_3d, ring, radial_bar) được
-# gộp vào một khóa. Prompt metadata và prompt gọi lại chart_type cùng dùng khối này.
-CHART_TYPE_LABELS_VI: tuple[tuple[str, str], ...] = (
-    ("bar_vertical", "các cột chữ nhật ĐỨNG, RỜI NHAU (có khe hở), mọc từ trục hoành lên, một trục giá trị; cột nhóm đặt nhiều cột cạnh nhau. Cột 3D phối cảnh và histogram (cột liền sát, trục hoành ghi các khoảng giá trị) cũng ghi bar_vertical."),
-    ("bar_horizontal", "như bar_vertical nhưng các thanh NẰM NGANG: hạng mục ghi ở trục tung, độ dài thanh theo trục hoành."),
-    ("bar_stacked", "như bar_vertical (đứng hoặc ngang) nhưng mỗi cột chia thành các đoạn màu xếp chồng lên nhau (kể cả chồng 100%, nhưng vẫn là các cột RỜI NHAU có khe hở)."),
-    ("line", "một hay nhiều đường nối các điểm theo trục hoành có thứ tự, KHÔNG tô màu vùng bên dưới."),
-    ("area", "đường có TÔ KÍN vùng bên dưới, vùng liền mạch theo trục hoành (có thể xếp chồng nhiều lớp, kể cả miền chồng 100%); các mốc trên trục hoành có thể cách nhau không đều (vd 1990, 1991, 1995, 1997...)."),
-    ("pie", "hình tròn chia thành các miếng. Vành khuyên (donut, RỖNG ở giữa, có thể nhiều vòng) cũng ghi pie."),
-    ("rose", "hoa hồng (Nightingale) / hoa gió: các MÚI QUẠT hoặc thanh cong TÔ ĐẶC (có thể xếp chồng nhiều màu) tỏa từ tâm ra ngoài, mỗi múi có bán kính khác nhau; lưới nền là các VÒNG TRÒN đồng tâm, thường có nhãn hướng (N, E, S, W) hoặc độ; KHÔNG có đường nối các múi."),
-    ("radar", "mạng nhện: nhiều trục tỏa ra từ một tâm, lưới nền là các ĐA GIÁC đồng tâm; giá trị của mỗi chuỗi trên các trục được NỐI bằng một đường (liền hoặc đứt nét, có thể có điểm đánh dấu, có thể tô màu), nhiều chuỗi chồng lên nhau là bình thường."),
-    ("box", "box plot: hộp có trung vị, râu và điểm ngoại lai."),
-    ("scatter", "phân tán: các điểm rời đặt theo hai trục số, các điểm cùng cỡ."),
-    ("bubble", "phân tán, mỗi điểm là hình tròn có kích thước thay đổi."),
-    ("candlestick", "nến tài chính (thân nến + bấc: mở/cao/thấp/đóng) theo trục thời gian."),
-    ("funnel", "phễu, các khối ngang xếp chồng theo chiều dọc, căn giữa và thu hẹp dần."),
-    ("heatmap", "lưới ô vuông tô màu theo giá trị, hai trục đều là hạng mục, thường có số trong ô và thanh thang màu; KHÔNG có cột hay đường."),
-    ("combination", "kết hợp từ hai kiểu mark trở lên trên cùng trục hoành (vd cột + đường, đường + miền), hoặc có từ hai trục tung với thang số khác nhau; thường có trục tung thứ hai bên phải."),
-    ("treemap", "các hình chữ nhật lồng nhau lát kín khung, diện tích tỷ lệ giá trị, KHÔNG có trục tọa độ."),
+# gộp vào một khóa, không chia mịn hơn. Prompt metadata, prompt gọi lại chart_type và prompt phân loại cùng dùng khối này.
+CHART_TYPE_STEPS_VI: tuple[tuple[str, tuple[tuple[str | None, str], ...]], ...] = (
+    (
+        "Bước 1. Biểu đồ KHÔNG có hệ trục hoành - tung",
+        (
+            ("treemap", "nhiều HÌNH CHỮ NHẬT to nhỏ khác nhau, TẤT CẢ ghép SÁT nhau LÁT KÍN một khung lớn; tên thường ghi ngay trong ô (có thể kèm số hoặc không). Các ô không mọc lên từ một đường đáy chung và không có vạch chia giá trị. Dù có ô trông giống cột cao thấp, vẫn là treemap."),
+            ("radar", "nhiều trục tỏa ra từ một tâm; các điểm giá trị trên những trục này được NỐI với nhau thành một đường khép kín thành hình đa giác hoặc ngôi sao (cạnh đôi khi cong mượt). Có thể có một hoặc nhiều đường như vậy chồng lên nhau. Vẫn là radar khi bên trong được tô màu hoặc lưới nền là vòng tròn."),
+            ("rose", "mỗi giá trị là một múi quạt RIÊNG, cạnh ngoài là CUNG TRÒN, hai cạnh bên đi về phía tâm; các múi có góc bằng nhau nhưng bán kính khác nhau (có thể xếp chồng nhiều màu). Không có đường nối giữa các giá trị. Số (nếu có in) nằm ở đầu ngoài mỗi múi."),
+            ("pie", "hình tròn hoặc vành khuyên (donut, có LỖ TRỐNG ở giữa, một hay nhiều vòng), được chia thành các miếng theo góc; đường viền ngoài là một vòng tròn đều."),
+            ("funnel", "các khối ngang xếp chồng theo chiều dọc, căn giữa, thu hẹp dần. Số (nếu có in) nằm trong từng khối."),
+        ),
+    ),
+    (
+        "Bước 2. Biểu đồ CÓ hệ trục",
+        (
+            ("heatmap", "lưới ô đều nhau phủ kín, mỗi ô ứng với một hàng và một cột, màu thể hiện giá trị; thường có thang màu và số trong ô. Không ô nào cao thấp khác ô khác. Số (nếu có in) nằm trong ô."),
+            ("box", "hộp có vạch trung vị và râu, theo nhóm. Số (nếu có in) nằm cạnh trung vị, Q1, Q3 hoặc râu."),
+            ("candlestick", "thân nến và bấc theo thời gian (mở, cao, thấp, đóng)."),
+            ("combination", "có từ HAI kiểu phần tử dữ liệu (cột + đường, cột + điểm, đường + miền...), HOẶC có trục tung thứ hai bên phải với thang số khác. Trước khi chọn line hay một loại cột, hãy tìm xem có đường chạy đè lên cột, hoặc cột mờ nằm sau đường hay không. Đường lưới, đường trung bình tham chiếu và râu sai số không tính là kiểu thứ hai. Số (nếu có in) nằm cạnh cột hoặc điểm."),
+            ("area", "vùng dưới đường được TÔ KÍN, liền mạch từ mốc này sang mốc kế tiếp; mép trên là đường gấp khúc hoặc đường cong, thường XIÊN (mốc trên trục hoành có thể cách nhau không đều, vd 1990, 1991, 1995...). Nhiều lớp chồng lên nhau, kể cả chồng 100%, vẫn là area, KHÔNG phải bar_stacked. Vạch lưới dọc cắt qua vùng tô không biến nó thành cột. Số (nếu có in) nằm cạnh các mốc."),
+            ("line", "chỉ có đường (có hoặc không có điểm đánh dấu), không tô vùng bên dưới; nhiều đường trên cùng một trục vẫn là line. Dải màu đánh dấu giai đoạn không tính là tô vùng. Số (nếu có in) nằm cạnh các điểm."),
+            ("bubble", "các hình tròn rời, kích thước thay đổi theo giá trị. Số (nếu có in) nằm trong hoặc cạnh bong bóng."),
+            ("scatter", "các điểm rời cùng cỡ, hai trục số."),
+        ),
+    ),
+    (
+        "Bước 3. Biểu đồ cột hoặc thanh (khối chữ nhật, đỉnh phẳng, cạnh thẳng)",
+        (
+            ("bar_stacked", "tại CÙNG MỘT vị trí hạng mục, một khối chia thành nhiều đoạn màu NỐI TIẾP theo chiều dài (đoạn này bắt đầu nơi đoạn kia kết thúc), đứng hoặc ngang, kể cả chồng 100%. Nhiều cột màu khác nhau đứng CẠNH nhau là cột nhóm, KHÔNG phải bar_stacked. Mỗi cột chỉ có một màu thì KHÔNG phải bar_stacked. Số (nếu có in) nằm trong từng đoạn."),
+            ("bar_horizontal", "thanh nằm ngang, xuất phát từ trục tung; hạng mục ghi ở trục tung, giá trị đọc theo trục hoành. Số (nếu có in) nằm ở đầu thanh hoặc trong thân thanh."),
+            ("bar_vertical", "cột đứng, mọc từ trục hoành; hạng mục ghi ở trục hoành, giá trị đọc theo trục tung. Gồm cả cột nhóm, cột 3D và histogram (các cột DÍNH LIỀN nhau, trục hoành là các khoảng số như 0-10, 10-20, trục tung là tần số). Xác định đứng hay ngang theo HƯỚNG CỦA THANH, không theo hướng chữ hay tỉ lệ khung ảnh. Số (nếu có in) nằm ở đỉnh hoặc trong thân cột."),
+        ),
+    ),
+    (
+        "Còn lại",
+        (
+            ("other", "biểu đồ thật nhưng không thuộc loại nào ở trên (waterfall, gauge, sankey, gantt...)."),
+        ),
+    ),
+)
+
+# Khóa và dấu hiệu theo thứ tự kiểm tra (test và các nơi khác dùng danh sách phẳng này)
+CHART_TYPE_LABELS_VI: tuple[tuple[str, str], ...] = tuple(
+    (key, cue) for _heading, items in CHART_TYPE_STEPS_VI for key, cue in items if key is not None
 )
 CHART_TYPE_OTHER_LABEL_VI = "other"
 
-CHART_TYPE_CONFUSIONS_VI: tuple[str, ...] = (
-    "area và bar_stacked: ranh giới giữa các lớp area là đường gấp khúc/lượn nối các mốc liên tiếp trên trục hoành, hai lớp kề nhau chia chung một đường biên, vùng tô liền mạch, không có khối chữ nhật riêng rẽ (kể cả khi trục tung là 0-100%); bar_stacked là các khối chữ nhật tách nhau bởi khe hở.",
-    "area và line: có tô vùng bên dưới đường thì là area. Chỉ có dải/ô màu đánh dấu giai đoạn (không phải vùng dưới đường) thì vẫn là line.",
-    "radar và rose: có ĐƯỜNG nối giá trị giữa các trục (kể cả đường đứt nét) thì là radar, dù lưới nền là đa giác; rose không có đường nối, chỉ có các múi quạt/thanh cong tô đặc trên lưới vòng tròn.",
-    "bar_vertical và bar_horizontal: thanh mọc lên từ trục hoành thì là bar_vertical; thanh nằm ngang, hạng mục ở trục tung thì là bar_horizontal.",
-    "line, bar_vertical và combination: có CẢ cột lẫn đường (hoặc hai kiểu mark khác nhau) thì ghi combination, kể cả khi chỉ thấy một trục tung; toàn cột thì là bar_vertical; toàn đường thì là line (nhiều đường trên cùng một trục vẫn là line).",
-    "bar_horizontal và funnel: thanh ngang xếp giảm dần, các thanh chạm trục trái thì là bar_horizontal; các khối căn giữa và thu hẹp dần thì là funnel.",
-    "bar_vertical và heatmap: heatmap là LƯỚI ô tô màu theo giá trị (hai trục là hạng mục), không phải các cột; có thang màu ở bên cạnh.",
-    "bar_vertical và treemap: treemap không có trục tọa độ, các ô chữ nhật nhiều cỡ lát kín khung; có trục tọa độ thì không phải treemap.",
-    "heatmap và area: area là vùng tô liền dưới một đường theo trục hoành; heatmap là lưới ô vuông riêng rẽ.",
-    "pie và rose: các múi có góc bằng nhau, chỉ bán kính khác nhau thì là rose; các múi có góc khác nhau, cùng bán kính thì là pie.",
-    "scatter và line: các điểm rời, không nối bằng đường thì là scatter.",
-    "box và candlestick: nhiều kỳ liên tiếp theo trục thời gian, mỗi kỳ có thân + bấc thì là candlestick; vài hộp theo nhóm có trung vị thì là box.",
+# Quy tắc annotation_type: xét ĐỘC LẬP với loại biểu đồ (loại đoán sai không kéo theo annotation sai).
+# Vị trí số liệt kê theo hình dạng phần tử dữ liệu, KHÔNG gắn với nhãn loại. Dùng chung cho prompt phân loại
+# (lượt 1 tách lời gọi) và prompt metadata đầy đủ.
+ANNOTATION_RULE_VI = (
+    '- "annotation_type": "annotated" hoặc "unannotated". Xét độc lập với loại biểu đồ.\n'
+    '  - "annotated": có CHỮ SỐ là giá trị dữ liệu in sát hoặc bên trong từng phần tử dữ liệu của chính biểu đồ '
+    '(cột, điểm, miếng, múi, ô...). Vị trí số tùy hình dạng phần tử: ở đỉnh hoặc trong thân cột/thanh; cạnh các điểm '
+    'hoặc mốc của đường/miền; trong hoặc ngoài miếng tròn/múi quạt (có thể có đường dẫn); cạnh các đỉnh đa giác; '
+    'trong ô lưới hoặc ô chữ nhật (heatmap có số trong ô, ô treemap ghi cả giá trị đều là annotated); '
+    'cạnh hộp (trung vị, Q1, Q3, râu).\n'
+    '  - "unannotated": không in giá trị dữ liệu lên các phần tử đó. Số chỉ nằm trên trục, vòng lưới, thang màu, '
+    'chú giải, tiêu đề hoặc chú thích thì vẫn là unannotated; ô treemap chỉ ghi tên (không có số) cũng là unannotated.'
 )
 
 
 def render_chart_type_guide_vi() -> str:
-    """Khối hướng dẫn nhãn loại biểu đồ (tiếng Việt): danh sách nhãn + dấu hiệu + các ca dễ nhầm.
+    """Khối hướng dẫn phân loại loại biểu đồ (tiếng Việt): quy trình kiểm tra theo bước + nhãn + dấu hiệu.
 
     Returns:
-        Chuỗi nhiều dòng, dùng chung cho prompt metadata và prompt gọi lại chart_type.
+        Chuỗi nhiều dòng, dùng chung cho prompt metadata, prompt gọi lại chart_type và prompt phân loại.
     """
-    lines = ["Các loại biểu đồ và dấu hiệu nhận dạng (nhìn HÌNH DẠNG các phần tử, không dựa vào màu sắc):"]
-    lines += [f"- {key}: {cue}" for key, cue in CHART_TYPE_LABELS_VI]
-    lines.append(
-        "Biểu đồ thật nhưng ngoài các loại trên (waterfall, gauge/đồng hồ, "
-        f'sankey, gantt...) thì ghi "{CHART_TYPE_OTHER_LABEL_VI}".'
-    )
-    lines.append("")
-    lines.append("Các trường hợp dễ nhầm:")
-    lines += [f"- {c}" for c in CHART_TYPE_CONFUSIONS_VI]
+    lines = [
+        "Các loại biểu đồ và cách phân loại. Nhìn HÌNH DẠNG của phần tử dữ liệu, không dựa vào màu sắc, tiêu đề hay chủ đề.",
+        "Kiểm tra lần lượt từ Bước 1. Gặp điều kiện đúng đầu tiên thì chọn nhãn đó và dừng.",
+        "Vị trí số in trên biểu đồ (nếu có) chỉ là bằng chứng phụ để xác nhận loại; biểu đồ không in số vẫn thuộc loại đó.",
+    ]
+    for heading, items in CHART_TYPE_STEPS_VI:
+        lines.append("")
+        lines.append(heading)
+        lines += [f"- {key}: {text}" if key is not None else text for key, text in items]
     lines.append("")
     lines.append(
         'Trường "chart_type" chỉ ghi đúng MỘT nhãn như trên (vd "bar_vertical", "bar_horizontal", "bar_stacked", "area"), '
@@ -140,6 +168,11 @@ _VI_LEGEND_LINE_OLD = '- "legend": danh sách hoặc dict mọi mục chú giả
 _VI_LEGEND_LINE_NEW = '- "legend": danh sách chuỗi tên các mục chú giải (giữ nguyên chữ trên ảnh, không dùng dict), tối đa 15 mục.'
 _VI_DESC_LINE_OLD = '- "visual_description": tóm tắt ngắn gọn cấu trúc trực quan của biểu đồ.'
 _VI_DESC_LINE_NEW = '- "visual_description": MỘT câu ngắn (tối đa 30 từ) tóm tắt cấu trúc trực quan của biểu đồ.'
+_VI_ANNOT_OLD = (
+    '- "annotation_type": "annotated" hoặc "unannotated".\n'
+    '  - "annotated": giá trị số được in trực tiếp trên biểu đồ.\n'
+    '  - "unannotated": không in giá trị số.'
+)
 _VI_OUTPUT_ORDER ='Ghi "chart_type" và "annotation_type" ĐẦU TIÊN trong đối tượng JSON (phòng khi phản hồi bị cắt giữa chừng).'
 _VI_TAIL = "Chỉ xuất đối tượng JSON."
 
@@ -198,7 +231,7 @@ def build_metadata_prompt(lang: str = "en", with_vocabulary: bool = True) -> str
         return base
     if lang == "vi":
         head = base.replace(_VI_CHART_TYPE_LINE_OLD, _VI_CHART_TYPE_LINE_NEW).replace(_VI_LEGEND_LINE_OLD, _VI_LEGEND_LINE_NEW)
-        head = head.replace(_VI_DESC_LINE_OLD, _VI_DESC_LINE_NEW)
+        head = head.replace(_VI_DESC_LINE_OLD, _VI_DESC_LINE_NEW).replace(_VI_ANNOT_OLD, ANNOTATION_RULE_VI)
         head = head.rsplit(_VI_TAIL, 1)[0].rstrip()
         return head + "\n\n" + render_chart_type_guide_vi() + "\n" + _VI_OUTPUT_ORDER + "\n" + _VI_TAIL + "\n"
     hint = _VOCAB_HINT_EN.format(vocab=chart_type_vocabulary(lang))
@@ -227,13 +260,13 @@ def build_chart_type_prompt(lang: str = "en", with_vocabulary: bool = True) -> s
 # ----------------------------------------------------------------------------------------------
 # Chế độ tách lời gọi: lượt phân loại ngắn + lượt metadata đã biết loại/ký hiệu số
 # ----------------------------------------------------------------------------------------------
-_CLASSIFY_HEAD_VI = """Hướng dẫn:
-Bạn là mô hình ngôn ngữ thị giác. Hãy nhìn ảnh biểu đồ và xác định HAI thông tin, trả về MỘT đối tượng JSON có đúng hai khóa:
-- "chart_type": loại biểu đồ, chỉ ghi MỘT nhãn trong danh sách "Các loại biểu đồ" ở cuối.
-- "annotation_type": "annotated" hoặc "unannotated".
-  - "annotated": có CHỮ SỐ là giá trị dữ liệu in sát hoặc bên trong từng cột, điểm, miếng, múi, ô... của chính biểu đồ (heatmap có số trong ô cũng là annotated; ô treemap ghi cả giá trị thì là annotated).
-  - "unannotated": không in giá trị dữ liệu lên các phần tử đó. Số chỉ nằm trên trục, thang màu, chú giải, tiêu đề hoặc chú thích thì vẫn là unannotated; ô treemap chỉ ghi tên (không có số) cũng là unannotated.
-"""
+_CLASSIFY_HEAD_VI = (
+    "Hướng dẫn:\n"
+    "Bạn là mô hình ngôn ngữ thị giác. Hãy nhìn ảnh biểu đồ và xác định HAI thông tin, trả về MỘT đối tượng JSON có đúng hai khóa:\n"
+    '- "chart_type": loại biểu đồ, chỉ ghi MỘT nhãn trong danh sách "Các loại biểu đồ" ở cuối.\n'
+    + ANNOTATION_RULE_VI
+    + "\n"
+)
 
 _CLASSIFY_TAIL_VI = 'Chỉ xuất đối tượng JSON, đúng dạng {"chart_type": "<nhãn>", "annotation_type": "annotated" hoặc "unannotated"}, không thêm khóa nào khác.'
 
