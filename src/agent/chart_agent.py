@@ -13,6 +13,7 @@ Luồng của một mẫu (mọi bước ghi vào trace):
 1. metadata = orchestrator.extract_metadata(ảnh)        -> stage "metadata"
 2. qtype = orchestrator.classify_question(câu hỏi)      -> stage "question_type"
 3. routing = orchestrator.route(metadata, qtype)        -> stage "routing"
+   (cần agent và `metadata_repair_rounds` > 0: orchestrator.repair_axes hỏi lại thông tin trục -> stage "metadata_repair")
 4a. Không cần agent -> trả lời trực tiếp (prompt CoT N.2.2) -> route "direct_mllm".
 4b. Cần agent -> chọn ICL -> dựng prompt N.1 -> ReActLoop -> route "agent_loop";
     FALLBACK / hết bước / lỗi -> trả lời trực tiếp -> route "fallback_mllm".
@@ -62,6 +63,9 @@ class ChartAgentConfig:
     question_classifier: str = "llm"
     split_classification: bool = False
     disambiguate_area_stacked: bool = False
+    metadata_repair_rounds: int = 0
+    metadata_max_tokens: int = 1024
+    repair_max_tokens: int = 512
     tool_definitions: str = "full"
     include_chart_type_guide: bool = True
     include_basic_tools: bool = False
@@ -113,6 +117,8 @@ class ChartAgent:
             orchestrator_mllm or reasoning_mllm, lang=self.cfg.lang, question_classifier=self.cfg.question_classifier,
             split_classification=self.cfg.split_classification,
             disambiguate_area_stacked=self.cfg.disambiguate_area_stacked,
+            repair_rounds=self.cfg.metadata_repair_rounds,
+            metadata_max_tokens=self.cfg.metadata_max_tokens, repair_max_tokens=self.cfg.repair_max_tokens,
         )
         self.toolset = "chart+basic" if self.cfg.include_basic_tools else "chart"
 
@@ -190,6 +196,8 @@ class ChartAgent:
                 ans, resp = self._direct_answer(chart_image, query, "direct_answer", trace)
                 out.answer, out.route, out.termination, out.raw_response = ans, "direct_mllm", "direct", resp
             else:
+                # Chỉ sửa trục cho mẫu vào agent: đường trả lời trực tiếp không dùng metadata
+                metadata = out.metadata = self.orchestrator.repair_axes(chart_image, metadata, trace)
                 self._run_agent(chart_image, query, metadata, trace, out)
         except Exception as exc:  # noqa: BLE001 - lỗi một mẫu không được làm dừng cả thí nghiệm
             out.error = f"{type(exc).__name__}: {exc}"[:800]

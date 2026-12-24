@@ -11,6 +11,9 @@ Bổ sung của đồ án:
   dùng MLLM như paper, nếu phản hồi không phân tích được thì lùi về luật.
 - Lượt phân biệt area <-> bar_stacked (`disambiguate_area_stacked`, opt-in): miền chồng 100% ít mốc hay bị phân loại
   thành cột chồng; khi lượt phân loại chính trả một trong hai nhãn này thì gọi thêm MỘT lượt ngắn chỉ chọn giữa hai nhãn.
+- Hỏi lại thông tin trục (`repair_axes`, opt-in): biểu đồ có hệ trục mà thiếu mốc hoặc trục tung phải đáng ngờ
+  (luật ở src/agent/metadata_check.py) thì gọi thêm lượt ngắn chỉ hỏi các trục, tối đa `repair_rounds` vòng. Cột/đường/
+  miền có trục phải thì lượt đó xét lại cả loại biểu đồ (combination hay bị đọc thành cột hoặc đường).
 - Mọi bước ghi vào trace (phản hồi thô, JSON đã phân tích, lý do định tuyến).
 
 Usage:
@@ -31,6 +34,7 @@ from typing import Any
 from PIL import Image
 
 from src.agent.llm_utils import resize_for_mllm, traced_generate
+from src.agent.metadata_check import find_axis_issues, merge_axis_repair, needs_type_check
 from src.agent.trace import TraceRecorder
 from src.mllm.base import BaseMLLM, MultimodalMessage
 from src.prompts import get_prompts
@@ -174,11 +178,13 @@ class ChartOrchestrator:
         lang: str = "en",
         question_classifier: str = "llm",
         image_max_side: int | None = None,
-        metadata_max_tokens: int = 768,
+        metadata_max_tokens: int = 1024,
         split_classification: bool = False,
         classify_max_tokens: int = 96,
         disambiguate_area_stacked: bool = False,
         disambiguate_max_tokens: int = 96,
+        repair_rounds: int = 0,
+        repair_max_tokens: int = 512,
     ):
         """Khởi tạo orchestrator.
 
@@ -196,6 +202,8 @@ class ChartOrchestrator:
                 giữa hai nhãn này (xem `build_area_stacked_prompt`) và dùng kết quả đó. Lượt lỗi/không phân tích được thì
                 giữ nguyên nhãn cũ. Tắt (mặc định) = không thêm lượt gọi nào.
             disambiguate_max_tokens: Số token tối đa của lượt phân biệt.
+            repair_rounds: Số vòng hỏi lại thông tin trục tối đa trong `repair_axes` (0 = tắt).
+            repair_max_tokens: Số token tối đa của mỗi lượt hỏi lại.
         """
         self.mllm = mllm
         self.lang = lang
@@ -207,6 +215,8 @@ class ChartOrchestrator:
         self.classify_max_tokens = classify_max_tokens
         self.disambiguate_area_stacked = disambiguate_area_stacked
         self.disambiguate_max_tokens = disambiguate_max_tokens
+        self.repair_rounds = int(repair_rounds or 0)
+        self.repair_max_tokens = repair_max_tokens
 
     def extract_metadata(self, chart_image: Image.Image, trace: TraceRecorder | None = None) -> dict[str, Any]:
         """Trích metadata biểu đồ (N.1.3).
@@ -263,6 +273,57 @@ class ChartOrchestrator:
                 extra["disambiguation"] = disamb
             trace.stage("metadata", parse_ok=json_ok, salvaged=sorted(salvaged), chart_type_retry=retry, metadata=metadata, **extra)
         return metadata
+
+    def repair_axes(self, chart_image: Image.Image, metadata: dict[str, Any], trace: TraceRecorder | None = None) -> dict[str, Any]:
+        """Hỏi lại MLLM thông tin trục khi metadata thiếu hoặc mâu thuẫn.
+
+        Mỗi vòng: tìm vấn đề -> hỏi riêng các trục -> chỉ nhận giá trị tốt hơn. Dừng khi hết vấn đề, hết
+        `repair_rounds`, vòng vừa rồi không đổi được gì (hỏi lại cùng prompt cũng vô ích) hoặc phản hồi hỏng.
+
+        Args:
+            chart_image: Ảnh biểu đồ.
+            metadata: Metadata đã chuẩn hóa.
+            trace: Bộ ghi vết (stage "metadata_repair", chỉ ghi khi có hỏi lại).
+
+        Returns:
+            Metadata sau khi sửa (bản gốc nếu tắt, không có vấn đề hoặc không sửa được).
+        """
+        if self.repair_rounds <= 0 or self.prompts.axis_repair is None:
+            return metadata
+        current = metadata
+        right_confirmed = False
+        rounds: list[dict[str, Any]] = []
+        img: Image.Image | None = None
+        for _ in range(self.repair_rounds):
+            issues = find_axis_issues(current, self.lang, right_confirmed)
+            if not issues:
+                break
+            img = img or resize_for_mllm(chart_image, self.image_max_side)
+            prompt = self.prompts.axis_repair(current.get("chart_type") or current["chart_type_canonical"], issues,
+                                              needs_type_check(current, issues))
+            record: dict[str, Any] = {"issues": issues, "changed": [], "raw": ""}
+            rounds.append(record)
+            try:
+                resp = traced_generate(self.mllm, [MultimodalMessage(role="user", text=prompt, images=[img])],
+                                       purpose="metadata_repair", trace=trace, max_tokens=self.repair_max_tokens)
+            except Exception as exc:  # noqa: BLE001 - lượt phụ không được làm hỏng cả mẫu
+                record["error"] = f"{type(exc).__name__}: {exc}"[:200]
+                break
+            record["raw"] = resp[:600]
+            reply = parse_json_object(resp)
+            if reply is None:
+                break
+            current, record["changed"], confirmed = merge_axis_repair(current, reply, issues, self.lang)
+            newly_confirmed = confirmed and not right_confirmed
+            right_confirmed = right_confirmed or confirmed
+            if not record["changed"] and not newly_confirmed:
+                break
+        if rounds and trace is not None:
+            keys = [k for k in current if current[k] != metadata.get(k)]
+            trace.stage("metadata_repair", rounds=rounds, before={k: metadata.get(k) for k in keys},
+                        after={k: current[k] for k in keys},
+                        remaining=find_axis_issues(current, self.lang, right_confirmed))
+        return current
 
     def _classify(self, img: Image.Image, trace: TraceRecorder | None) -> tuple[dict[str, str] | None, dict[str, Any]]:
         """Lượt phân loại ngắn (chế độ tách lời gọi): chỉ hỏi `chart_type` và `annotation_type`.

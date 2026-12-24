@@ -13,6 +13,8 @@
   phần metadata còn lại với hai giá trị đã biết (không còn phải ghi lại hai khóa đó).
 - `build_area_stacked_prompt`: lượt phân biệt area <-> bar_stacked (opt-in, `agent.disambiguate_area_stacked`), chỉ gọi khi
   lượt phân loại chính trả một trong hai nhãn này.
+- `build_axis_repair_prompt`: lượt hỏi lại riêng thông tin trục khi metadata thiếu/mâu thuẫn (opt-in,
+  `agent.metadata_repair_rounds`, luật ở src/agent/metadata_check.py).
 - `METADATA_DEFAULTS`: giá trị mặc định khi model bỏ sót khóa.
 
 Usage:
@@ -55,7 +57,7 @@ Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đố
 - "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
 - "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
-- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng).
+- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng). Nhìn cả mép PHẢI: nếu ở đó có dãy số thì ghi vào "right_y_axis_tickers", không gộp vào "y_axis_tickers".
 - "annotation_type": "annotated" hoặc "unannotated".
   - "annotated": giá trị số được in trực tiếp trên biểu đồ.
   - "unannotated": không in giá trị số.
@@ -136,7 +138,9 @@ ANNOTATION_RULE_VI = (
     'trong ô lưới hoặc ô chữ nhật (heatmap có số trong ô, ô treemap ghi cả giá trị đều là annotated); '
     'cạnh hộp (trung vị, Q1, Q3, râu).\n'
     '  - "unannotated": không in giá trị dữ liệu lên các phần tử đó. Số chỉ nằm trên trục, vòng lưới, thang màu, '
-    'chú giải, tiêu đề hoặc chú thích thì vẫn là unannotated; ô treemap chỉ ghi tên (không có số) cũng là unannotated.'
+    'chú giải, tiêu đề hoặc chú thích thì vẫn là unannotated; ô treemap chỉ ghi tên (không có số) cũng là unannotated.\n'
+    '  - Tự kiểm trước khi ghi "annotated": phải chỉ ra được một con số nằm sát một phần tử dữ liệu và KHÔNG phải '
+    'mốc trên trục (trái, phải hay hoành).'
 )
 
 
@@ -294,7 +298,7 @@ Hãy trích xuất các thông tin còn lại dưới dạng MỘT đối tượ
 - "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
 - "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
-- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách.
+- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Nhìn cả mép PHẢI: nếu ở đó có dãy số thì ghi vào "right_y_axis_tickers", không gộp vào "y_axis_tickers".
 - "visual_description": MỘT câu ngắn (tối đa 30 từ) tóm tắt cấu trúc trực quan của biểu đồ.
 Chỉ xuất đối tượng JSON.
 """
@@ -379,6 +383,90 @@ def build_area_stacked_prompt(lang: str = "en") -> str:
         Prompt hoàn chỉnh (model trả JSON có khóa `continuous`, `slanted`, `chart_type`).
     """
     return _AREA_STACKED_PROMPT_VI if lang == "vi" else _AREA_STACKED_PROMPT_EN
+
+
+# ----------------------------------------------------------------------------------------------
+# Lượt hỏi lại thông tin trục (opt-in, `agent.metadata_repair_rounds`)
+# ----------------------------------------------------------------------------------------------
+_AXIS_NAME_VI = {"x": "trục hoành (x)", "y": "trục tung bên trái (y)", "right_y": "trục tung bên phải"}
+_AXIS_NAME_EN = {"x": "the horizontal (x) axis", "y": "the left vertical (y) axis", "right_y": "the right vertical axis"}
+_AXIS_ISSUE_VI = {
+    "missing": "Chưa đọc được mốc nào trên {axis}.",
+    "not_numeric": "Mốc của {axis} phải là các số tăng hoặc giảm dần, lần đọc trước chưa đúng.",
+    "no_value_axis": "Chưa thấy trục giá trị: trục x hoặc trục y phải có các mốc là số.",
+    "confirm_right": "Lần đọc trước ghi có trục tung bên phải. Hãy nhìn mép phải biểu đồ để xác nhận có thật hay không.",
+}
+_AXIS_ISSUE_EN = {
+    "missing": "No tick was read on {axis}.",
+    "not_numeric": "The ticks of {axis} must be increasing or decreasing numbers; the previous reading was not.",
+    "no_value_axis": "No value axis was found: the x axis or the y axis must have numeric ticks.",
+    "confirm_right": "The previous reading reported a right vertical axis. Check the right edge of the chart to confirm it really exists.",
+}
+
+# Khối thêm khi phải xét lại loại biểu đồ: hỏi điều NHÌN THẤY, không hỏi thẳng tên loại (tránh model lặp lại nhãn cũ)
+_TYPE_HEAD_VI = 'Lần đọc trước ghi loại biểu đồ là {chart_type}, có thể SAI. Thông tin trục cũng có vấn đề:'
+_TYPE_HEAD_EN = "The previous reading said the chart type is {chart_type}, which may be WRONG. Its axes also have problems:"
+_TYPE_KEYS_VI = """- "bar_series": tên các chuỗi dữ liệu vẽ bằng cột hoặc thanh (theo chú giải; không có chú giải thì gọi theo màu), tối đa 6; [] nếu không có.
+- "line_series": tên các chuỗi dữ liệu vẽ bằng đường hoặc điểm đánh dấu rời, tối đa 6; [] nếu không có. KHÔNG tính đường lưới, đường trục, viền cột, đường trung bình tham chiếu, râu sai số.
+- "has_bars": true chỉ khi "bar_series" có ít nhất một tên.
+- "has_lines": true chỉ khi "line_series" có ít nhất một tên khác với các chuỗi trong "bar_series".
+"""
+_TYPE_KEYS_EN = """- "bar_series": names of the data series drawn as bars (from the legend; without a legend, name them by color), at most 6; [] if none.
+- "line_series": names of the data series drawn as lines or separate point markers, at most 6; [] if none. Gridlines, axis lines, bar borders, reference average lines and error whiskers do NOT count.
+- "has_bars": true only if "bar_series" has at least one name.
+- "has_lines": true only if "line_series" has at least one name that is not in "bar_series".
+"""
+
+_AXIS_REPAIR_VI = """Hướng dẫn:
+{head}
+{issues}
+Hãy nhìn lại ảnh và trả về MỘT đối tượng JSON đúng các khóa sau:
+{type_keys}- "x_axis_label", "y_axis_label", "right_y_axis_label": tên trục in trên ảnh (chuỗi, "" nếu không có).
+- "x_axis_tickers": các nhãn trên trục hoành, từ trái sang phải.
+- "y_axis_tickers": các nhãn trên trục tung bên trái, từ dưới lên trên.
+- "has_right_y_axis": true nếu có các nhãn số ở mép PHẢI biểu đồ, ngược lại false.
+- "right_y_axis_tickers": các nhãn trên trục tung bên phải, từ dưới lên trên.
+Chỉ ghi nhãn (số hoặc chữ) thật sự in trên ảnh, tối đa 20 mốc mỗi danh sách. Trục không tồn tại thì để danh sách rỗng [], KHÔNG tự suy ra.
+Chỉ xuất đối tượng JSON.
+"""
+
+_AXIS_REPAIR_EN = """Instruction:
+{head}
+{issues}
+Look at the image again and return ONE JSON object with exactly these keys:
+{type_keys}- "x_axis_label", "y_axis_label", "right_y_axis_label": axis titles printed on the image (strings, "" if none).
+- "x_axis_tickers": labels on the horizontal axis, left to right.
+- "y_axis_tickers": labels on the left vertical axis, bottom to top.
+- "has_right_y_axis": true if there are numeric labels on the RIGHT edge of the chart, false otherwise.
+- "right_y_axis_tickers": labels on the right vertical axis, bottom to top.
+Only write labels that are really printed, at most 20 per list. If an axis does not exist, use an empty list []; do NOT infer it.
+Only output the JSON object.
+"""
+
+
+def build_axis_repair_prompt(lang: str, chart_type: str, issues: list[dict[str, str]], check_type: bool = False) -> str:
+    """Dựng prompt hỏi lại thông tin trục.
+
+    Args:
+        lang: "en" | "vi".
+        chart_type: Loại biểu đồ trong metadata.
+        issues: Kết quả `src.agent.metadata_check.find_axis_issues`.
+        check_type: True = hỏi thêm `has_bars`, `has_lines` để xét lại loại biểu đồ (`needs_type_check`).
+
+    Returns:
+        Prompt hoàn chỉnh (model trả JSON các khóa trục + `has_right_y_axis`, thêm hai khóa trên khi `check_type`).
+    """
+    vi = lang == "vi"
+    names, texts = (_AXIS_NAME_VI, _AXIS_ISSUE_VI) if vi else (_AXIS_NAME_EN, _AXIS_ISSUE_EN)
+    lines = "\n".join("- " + texts[i["code"]].format(axis=names.get(i["axis"], "")) for i in issues)
+    if check_type:
+        head, type_keys = (_TYPE_HEAD_VI, _TYPE_KEYS_VI) if vi else (_TYPE_HEAD_EN, _TYPE_KEYS_EN)
+    else:
+        head = ("Ảnh là biểu đồ loại {chart_type}. Lần đọc trước thông tin trục có vấn đề:" if vi
+                else "The image is a {chart_type}. The previous reading of its axes has problems:")
+        type_keys = ""
+    return (_AXIS_REPAIR_VI if vi else _AXIS_REPAIR_EN).format(
+        head=head.format(chart_type=chart_type), issues=lines, type_keys=type_keys)
 
 
 def build_metadata_given_class_prompt(lang: str, chart_type: str, annotation_type: str) -> str:

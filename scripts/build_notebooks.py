@@ -682,6 +682,9 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
 
         Ô cấu hình có `METADATA_PROMPT_OVERRIDE` / `QUESTION_PROMPT_OVERRIDE` để thử sửa prompt ngay trong notebook
         (không cần commit). Mỗi ảnh P1 tốn một lượt gọi có ảnh; P2 chỉ gọi văn bản nên rất nhanh.
+
+        Mục 7b xuất `p1_metadata_report.html` (mở offline): mỗi mẫu có ảnh, nhãn gốc, metadata, routing và nguyên văn mọi
+        prompt / phản hồi, kể cả lượt hỏi lại trục (`REPAIR_ROUNDS`).
     '''),
     config_cell(["E6_chartagent"], subset_name="p1_all", per_type=0, extra='''
         # ViChartX có 224 ảnh (12 loại, ít nhất 10 ảnh/loại, mỗi ảnh có cả bản co_so_lieu và khong_so_lieu). PER_TYPE = 0 giữ
@@ -696,6 +699,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         QUESTION_CLASSIFIER = "llm"        # "llm" | "rule" (P2)
         SPLIT_CLASSIFICATION = False       # True = tách lời gọi: lượt ngắn (chart_type + annotation_type) rồi lượt metadata
         DISAMBIGUATE_AREA_STACKED = False  # True = khi ra area/bar_stacked, gọi thêm một lượt ngắn chỉ chọn giữa hai nhãn (tạm tắt)
+        REPAIR_ROUNDS = 1                  # số vòng hỏi lại trục (mục 7b); 0 = tắt. Hỏi lại MỌI ảnh mà luật thấy trục có vấn đề
         METADATA_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P1 để thử nghiệm (None = dùng prompt trong repo)
         QUESTION_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P2, phải chứa {query}
         # Chạy lại CHỈ các ảnh P1 còn sai loại biểu đồ sau lần retest trước, để thử prompt hiện tại.
@@ -742,7 +746,10 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
                 o = ChartOrchestrator(mllm, lang=lang, question_classifier=QUESTION_CLASSIFIER,
                                       image_max_side=cfg["agent"].get("tool_image_max_side"),
                                       split_classification=SPLIT_CLASSIFICATION,
-                                      disambiguate_area_stacked=DISAMBIGUATE_AREA_STACKED)
+                                      disambiguate_area_stacked=DISAMBIGUATE_AREA_STACKED,
+                                      repair_rounds=REPAIR_ROUNDS,
+                                      metadata_max_tokens=cfg["agent"].get("metadata_max_tokens", 1024),
+                                      repair_max_tokens=cfg["agent"].get("repair_max_tokens", 512))
                 base = get_prompts(lang)
                 meta_prompt = METADATA_PROMPT_OVERRIDE or build_metadata_prompt(lang, with_vocabulary=WITH_VOCABULARY)
                 o.prompts = replace(base, metadata_extraction=meta_prompt,
@@ -842,7 +849,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             row["family_ok"] = row["pred_family"] == row["gt_family"]
             row["annot_ok"] = row["pred_annot"] == row["gt_annot"]
             p1_rows.append(row)
-            p1_meta[s.sample_id] = {"meta": meta, "raw": raw, "raw_cls": raw_cls, "sample": s}
+            p1_meta[s.sample_id] = {"meta": meta, "raw": raw, "raw_cls": raw_cls, "sample": s, "trace": trace, "error": err}
             print(f"[{i}/{n_p1_full}] {row['gt_type']:<22} -> {str(row['pred_type_raw'])[:34]:<34} "
                   f"type={'OK' if row['type_ok'] else 'X '} route={'OK' if row['routing_ok'] else 'X '} fam={'OK' if row['family_ok'] else 'X '} "
                   f"annot={'OK' if row['annot_ok'] else 'X '} {row['latency_s']}s"
@@ -976,6 +983,44 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             print(f"routing giống phương án lý tưởng: {df_route['same'].mean():.0%} ({len(df_route)} câu)")
             display(df_route.groupby(["route", "route_if_gt_meta"]).size().rename("n").to_frame())
             display(df_route[~df_route["same"]].head(20))
+    '''),
+    md('''
+        ## 7b. Báo cáo HTML chi tiết từng mẫu
+        Với mỗi ảnh P1: phân loại **mọi** câu hỏi của ảnh, routing, rồi hỏi lại trục (`REPAIR_ROUNDS`) khi luật thấy trục có
+        vấn đề. Khác ChartAgent: ở đây hỏi lại **không phụ thuộc** routing (ảnh annotated hay câu định tính vẫn hỏi). Các bảng P1 ở trên vẫn là kết quả **lượt đầu**; báo cáo hiện cả trước và sau.
+    '''),
+    code('''
+        from src.visualization.metadata_report import render_metadata_report
+
+        report_items = []
+        for sid, d in p1_meta.items():
+            s, trace, first = d["sample"], d["trace"], d["meta"]
+            o = get_orch(sample_lang(s))
+            img = open_image(s.image_path)
+            gt_key = canonicalize_chart_type(s.chart_type or s.source)
+            item = {"sample_id": s.sample_id, "image": img, "lang": sample_lang(s), "gt_type": gt_key,
+                    "gt_annot": "annotated" if s.is_annotated else ("unannotated" if s.is_annotated is False else "?"),
+                    "metadata_first": first, "metadata_final": first, "questions": [], "error": d["error"]}
+            try:
+                for s2 in [x for x in samples if x.image_path == s.image_path]:
+                    q = {"query": s2.query, "label": s2.label, "qa_type": (s2.extra or {}).get("qa_type")}
+                    if first is not None:
+                        q["question_type"] = o.classify_question(s2.query, trace)
+                        q["route"] = o.route(first, q["question_type"], True).reason
+                    item["questions"].append(q)
+                if REPAIR_ROUNDS <= 0:
+                    item["note"] = "Không hỏi lại trục: REPAIR_ROUNDS = 0."
+                elif first is not None:
+                    item["metadata_final"] = o.repair_axes(img, first, trace)
+                    if not any(c.get("purpose") == "metadata_repair" for c in trace.data["mllm_calls"]):
+                        item["note"] = "Không hỏi lại trục: luật không thấy vấn đề về trục."
+            except Exception as exc:
+                item["error"] = f"{type(exc).__name__}: {exc}"[:500]
+            item["stages"], item["calls"] = trace.data["stages"], trace.data["mllm_calls"]
+            report_items.append(item)
+
+        html_path = render_metadata_report(report_items, f"{OUT_ROOT}/p1_metadata_report.html")
+        print(f"Đã ghi {html_path} ({html_path.stat().st_size / 1e6:.1f} MB, {len(report_items)} mẫu)")
     '''),
     md('''
         ## 8. Thử một ảnh / câu hỏi bất kỳ

@@ -378,3 +378,214 @@ def test_disambiguate_config_reaches_orchestrator() -> None:
     cfg = ChartAgentConfig.from_dict({"disambiguate_area_stacked": True, "lang": "vi"})
     assert ChartAgent(ScriptedMLLM([]), config=cfg).orchestrator.disambiguate_area_stacked is True
     assert ChartAgent(ScriptedMLLM([]), config=ChartAgentConfig()).orchestrator.disambiguate_area_stacked is False
+
+
+# ----------------------------------------------------------------------------------------------
+# Hỏi lại thông tin trục
+# ----------------------------------------------------------------------------------------------
+def _axis_meta(chart_type: str, **fields) -> dict:
+    """Metadata đã chuẩn hóa cho test luật trục."""
+    from src.agent.orchestrator import normalize_metadata
+
+    return normalize_metadata({"chart_type": chart_type, **fields})
+
+
+def _repair_orch(replies: list[str], rounds: int = 1):
+    """Orchestrator bật hỏi lại trục + MLLM giả."""
+    from src.agent.orchestrator import ChartOrchestrator
+
+    mllm = ScriptedMLLM(replies)
+    return ChartOrchestrator(mllm, lang="en", repair_rounds=rounds), mllm
+
+
+def test_axis_issue_rules() -> None:
+    """Luật phát hiện: thiếu mốc, trục giá trị không phải số, trục phải; loại không có trục x/y thì bỏ qua."""
+    from src.agent.metadata_check import find_axis_issues
+
+    def codes(meta):
+        return {(i["code"], i["axis"]) for i in find_axis_issues(meta)}
+
+    years, nums = ["2020", "2021"], ["0", "10", "20"]
+    assert codes(_axis_meta("bar chart", x_axis_tickers=["A", "B"], y_axis_tickers=nums)) == set()
+    assert codes(_axis_meta("line chart", x_axis_tickers=years)) == {("missing", "y")}
+    assert codes(_axis_meta("horizontal bar chart", x_axis_tickers=nums, y_axis_tickers=["A", "B"])) == set()
+    assert codes(_axis_meta("horizontal bar chart", x_axis_tickers=["A", "B"], y_axis_tickers=nums)) == {("not_numeric", "x")}
+    # cột chồng không rõ hướng: trục số ở x hay y đều được, cả hai không phải số mới báo
+    assert codes(_axis_meta("stacked bar chart", x_axis_tickers=nums, y_axis_tickers=["A", "B"])) == set()
+    assert codes(_axis_meta("stacked bar chart", x_axis_tickers=["A"], y_axis_tickers=["B"])) == {("no_value_axis", "xy")}
+    two_y = _axis_meta("line chart", x_axis_tickers=years, y_axis_tickers=nums, right_y_axis_tickers=nums)
+    assert codes(two_y) == {("confirm_right", "right_y")} and find_axis_issues(two_y, right_confirmed=True) == []
+    combo = {"x_axis_tickers": years, "y_axis_tickers": nums}
+    assert codes(_axis_meta("combination chart", **combo)) == set()  # combination được phép chỉ một trục tung
+    assert codes(_axis_meta("combination chart", right_y_axis_label="Rate (%)", **combo)) == {("missing", "right_y")}
+    for no_axes in ("pie chart", "radar chart", "treemap", "funnel chart", "heatmap"):
+        assert codes(_axis_meta(no_axes)) == set()
+
+
+def test_axis_repair_moves_wrong_right_axis_to_left() -> None:
+    """Model gán nhầm trục trái sang phải: trả lời has_right_y_axis=false thì xóa trục phải và điền trục trái."""
+    from src.agent.trace import TraceRecorder
+
+    orch, mllm = _repair_orch([
+        '{"y_axis_label": "Users", "has_right_y_axis": false, "y_axis_tickers": [0, 1, 2], '
+        '"x_axis_tickers": ["sai"], "right_y_axis_tickers": []}',
+    ], rounds=3)
+    meta = _axis_meta("bar chart", x_axis_tickers=["A", "B"], right_y_axis_tickers=["0", "1", "2"],
+                      right_y_axis_label="Users")
+    trace = TraceRecorder("t", None, echo=False)
+    fixed = orch.repair_axes(IMG, meta, trace)
+    assert len(mllm.calls) == 1  # hết vấn đề thì dừng dù còn vòng
+    assert fixed["y_axis_tickers"] == ["0", "1", "2"] and fixed["y_axis_label"] == "Users"
+    assert fixed["right_y_axis_tickers"] == [] and fixed["right_y_axis_label"] == ""
+    assert fixed["x_axis_tickers"] == ["A", "B"]  # trục không có vấn đề thì không bị ghi đè
+    assert meta["y_axis_tickers"] == []  # không sửa tại chỗ
+    stage = next(s for s in trace.data["stages"] if s["name"] == "metadata_repair")
+    assert stage["before"]["y_axis_tickers"] == [] and stage["remaining"] == []
+    assert [c["purpose"] for c in trace.data["mllm_calls"]] == ["metadata_repair"]
+
+
+def test_axis_repair_keeps_old_values_when_reply_is_not_better() -> None:
+    """Trả lời rỗng, không phải số, JSON hỏng hoặc lỗi gọi model: giữ metadata cũ, không hỏi lặp."""
+    meta = _axis_meta("line chart", x_axis_tickers=["2020", "2021"], y_axis_tickers=["High", "Low"])
+    for reply in ('{"y_axis_tickers": []}', '{"y_axis_tickers": ["a", "b"]}', "không biết"):
+        orch, mllm = _repair_orch([reply], rounds=3)
+        assert orch.repair_axes(IMG, meta) == meta and len(mllm.calls) == 1, reply
+    orch, _ = _repair_orch([])  # ScriptedMLLM hết phản hồi -> ném lỗi
+    assert orch.repair_axes(IMG, meta) == meta
+
+
+def test_axis_repair_rounds_and_confirmed_right_axis() -> None:
+    """Xác nhận trục phải thì không hỏi xác nhận nữa; vòng sau chỉ hỏi phần còn thiếu, không quá số vòng."""
+    orch, mllm = _repair_orch([
+        '{"has_right_y_axis": true, "y_axis_tickers": []}',
+        '{"y_axis_tickers": ["0", "5"]}',
+        '{"y_axis_tickers": ["9", "99"]}',
+    ], rounds=2)
+    meta = _axis_meta("line chart", x_axis_tickers=["2020", "2021"], right_y_axis_tickers=["0", "1"])
+    fixed = orch.repair_axes(IMG, meta)
+    assert len(mllm.calls) == 2 and "right vertical axis" in mllm.calls[0][0].text
+    assert "right vertical axis. Check" not in mllm.calls[1][0].text
+    assert fixed["y_axis_tickers"] == ["0", "5"] and fixed["right_y_axis_tickers"] == ["0", "1"]
+
+
+def test_axis_repair_off_by_default_and_skips_good_metadata() -> None:
+    """Mặc định tắt (không gọi thêm); bật mà metadata đủ trục cũng không gọi; cấu hình đi tới orchestrator."""
+    from src.agent.chart_agent import ChartAgent, ChartAgentConfig
+
+    bad = _axis_meta("line chart")
+    orch, mllm = _repair_orch([], rounds=0)
+    assert orch.repair_axes(IMG, bad) is bad and not mllm.calls
+    orch, mllm = _repair_orch([])
+    orch.repair_axes(IMG, _axis_meta("line chart", x_axis_tickers=["a"], y_axis_tickers=["0", "1"]))
+    assert not mllm.calls
+    cfg = ChartAgentConfig.from_dict({"metadata_repair_rounds": 2})
+    assert ChartAgent(ScriptedMLLM([]), config=cfg).orchestrator.repair_rounds == 2
+    assert ChartAgent(ScriptedMLLM([]), config=ChartAgentConfig()).orchestrator.repair_rounds == 0
+
+
+def test_axis_repair_runs_only_on_agent_route() -> None:
+    """Trong ChartAgent: biểu đồ có ký hiệu số không hỏi lại; mẫu vào agent thì hỏi lại trước vòng ReAct."""
+    from src.agent.chart_agent import ChartAgent, ChartAgentConfig
+
+    cfg = ChartAgentConfig(metadata_repair_rounds=1, question_classifier="rule")
+    annotated = ScriptedMLLM(['{"chart_type": "line chart", "annotation_type": "annotated"}', "ANSWER: 3"])
+    out = ChartAgent(annotated, config=cfg).run(IMG, "What is the value of A?")
+    assert out.route == "direct_mllm" and len(annotated.calls) == 2
+
+    unannotated = ScriptedMLLM([
+        '{"chart_type": "line chart", "annotation_type": "unannotated", "x_axis_tickers": ["2020"]}',
+        '{"y_axis_tickers": ["0", "10"]}',
+        "ANSWER: 7 TERMINATE",
+    ])
+    out = ChartAgent(unannotated, config=cfg).run(IMG, "What is the value of A?")
+    assert out.route == "agent_loop" and out.metadata["y_axis_tickers"] == ["0", "10"]
+    names = [s["name"] for s in out.trace["stages"]]
+    assert names.index("routing") < names.index("metadata_repair") < names.index("icl")
+
+
+def test_type_recheck_line_with_right_axis_becomes_combination() -> None:
+    """Đường có trục phải + thiếu trục trái: một lượt vừa đọc trục vừa xét loại, ra combination."""
+    from src.agent.orchestrator import ChartOrchestrator
+
+    mllm = ScriptedMLLM(['{"has_bars": true, "has_lines": true, "has_right_y_axis": true, "y_axis_tickers": ["0", "40"]}'])
+    orch = ChartOrchestrator(mllm, lang="vi", repair_rounds=1)
+    meta = _axis_meta("line", x_axis_tickers=["2019", "2020"], right_y_axis_tickers=["0%", "50%"])
+    fixed = orch.repair_axes(IMG, meta)
+    prompt = mllm.calls[0][0].text
+    assert "has_bars" in prompt and "has_lines" in prompt and "có thể SAI" in prompt
+    assert fixed["chart_type"] == fixed["chart_type_canonical"] == fixed["chart_family"] == "combination"
+    assert fixed["y_axis_tickers"] == ["0", "40"] and fixed["right_y_axis_tickers"] == ["0%", "50%"]
+
+
+def test_type_recheck_rules() -> None:
+    """Hai đường khác thang -> combination; cột thật có trục phải hay thiếu câu trả lời -> giữ; chỉ có đường -> line."""
+    from src.agent.metadata_check import find_axis_issues, merge_axis_repair
+
+    def recheck(chart_type: str, reply: dict) -> str:
+        meta = _axis_meta(chart_type, x_axis_tickers=["a"], y_axis_tickers=["0", "10"], right_y_axis_tickers=["0", "500"])
+        return merge_axis_repair(meta, reply, find_axis_issues(meta))[0]["chart_type_canonical"]
+
+    two_lines = {"has_bars": False, "has_lines": True, "has_right_y_axis": True}
+    assert recheck("line chart", two_lines) == "combination"
+    assert recheck("bar chart", {"has_bars": "true", "has_lines": "true", "has_right_y_axis": False}) == "combination"
+    assert recheck("bar chart", {"has_bars": True, "has_lines": False, "has_right_y_axis": False}) == "bar_vertical"
+    assert recheck("bar chart", {"has_bars": False, "has_lines": True, "has_right_y_axis": False}) == "line"
+    assert recheck("line chart", {}) == "line"
+    assert recheck("scatter plot", {"has_bars": True, "has_lines": True}) == "scatter"  # loại ngoài phạm vi xét lại
+    # hai trục CÙNG thang và chỉ một kiểu phần tử: không đổi
+    same = _axis_meta("line chart", x_axis_tickers=["a"], y_axis_tickers=["0", "10"], right_y_axis_tickers=["0.0", "10"])
+    assert merge_axis_repair(same, two_lines, find_axis_issues(same))[0]["chart_type_canonical"] == "line"
+
+
+def test_type_recheck_not_asked_when_only_left_axis_missing() -> None:
+    """Chỉ thiếu trục trái (không có trục phải): không hỏi loại và không đổi loại dù model tự trả thêm."""
+    orch, mllm = _repair_orch(['{"has_bars": true, "has_lines": true, "y_axis_tickers": ["0", "1"]}'])
+    fixed = orch.repair_axes(IMG, _axis_meta("bar chart", x_axis_tickers=["A"]))
+    assert "has_bars" not in mllm.calls[0][0].text
+    assert fixed["chart_type_canonical"] == "bar_vertical" and fixed["y_axis_tickers"] == ["0", "1"]
+
+
+def test_type_recheck_reaches_agent_icl() -> None:
+    """Loại đã sửa được dùng cho bước chọn ICL của ChartAgent."""
+    from src.agent.chart_agent import ChartAgent, ChartAgentConfig
+
+    mllm = ScriptedMLLM([
+        '{"chart_type": "bar chart", "annotation_type": "unannotated", "x_axis_tickers": ["2020"], '
+        '"y_axis_tickers": ["0", "10"], "right_y_axis_tickers": ["0", "99"]}',
+        '{"has_bars": true, "has_lines": true, "has_right_y_axis": true}',
+        "ANSWER: 7 TERMINATE",
+    ])
+    cfg = ChartAgentConfig(metadata_repair_rounds=1, question_classifier="rule")
+    out = ChartAgent(mllm, config=cfg).run(IMG, "What is the value of A?")
+    icl = next(s for s in out.trace["stages"] if s["name"] == "icl")
+    assert out.metadata["chart_type_canonical"] == "combination" and icl["chart_type_canonical"] == "combination"
+
+
+def test_metadata_token_limits_from_config() -> None:
+    """Trần token của metadata và lượt hỏi lại đi từ cấu hình vào ChartOrchestrator."""
+    from src.agent.chart_agent import ChartAgent, ChartAgentConfig
+
+    orch = ChartAgent(ScriptedMLLM([]), config=ChartAgentConfig()).orchestrator
+    assert (orch.metadata_max_tokens, orch.repair_max_tokens) == (1024, 512)
+    cfg = ChartAgentConfig.from_dict({"metadata_max_tokens": 900, "repair_max_tokens": 600})
+    orch = ChartAgent(ScriptedMLLM([]), config=cfg).orchestrator
+    assert (orch.metadata_max_tokens, orch.repair_max_tokens) == (900, 600)
+
+
+def test_metadata_report_shows_labels_prompts_and_responses() -> None:
+    """Báo cáo HTML có nhãn gốc, metadata trước/sau, prompt và phản hồi (đã escape)."""
+    from src.agent.trace import TraceRecorder
+    from src.visualization.metadata_report import render_metadata_report
+
+    orch, _ = _repair_orch(['{"y_axis_tickers": ["0", "7"]} <b>x</b>'])
+    first = _axis_meta("bar chart", x_axis_tickers=["A"])
+    trace = TraceRecorder("t", None, echo=False)
+    final = orch.repair_axes(IMG, first, trace)
+    item = {"sample_id": "m1", "image": IMG, "lang": "en", "gt_type": "line", "gt_annot": "unannotated",
+            "metadata_first": first, "metadata_final": final, "calls": trace.data["mllm_calls"], "stages": trace.data["stages"],
+            "questions": [{"query": "Gia tri cua A?", "label": "7", "question_type": "numeric", "route": "unannotated_numeric"}]}
+    with tempfile.TemporaryDirectory() as tmp:
+        page = render_metadata_report([item], Path(tmp) / "r.html").read_text(encoding="utf-8")
+    assert "data:image/jpeg;base64," in page and "Gia tri cua A?" in page and 'class="chg"' in page
+    assert "No tick was read" in page and "&lt;b&gt;x&lt;/b&gt;" in page and "<b>x</b>" not in page
+    assert 'data-wrong="1"' in page and 'data-repaired="1"' in page
