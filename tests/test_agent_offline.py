@@ -346,6 +346,19 @@ def test_disambiguate_only_runs_for_area_or_stacked_and_when_enabled() -> None:
         assert "disambiguation" not in meta  # không rò khóa lạ vào metadata
 
 
+def test_disambiguate_bar_vertical_only_switches_to_area() -> None:
+    """Nhãn cũ bar_vertical cũng kích hoạt lượt phân biệt, nhưng chỉ nhận kết quả area (không đổi sang bar_stacked)."""
+    orch, mllm = _disamb_orch(['{"chart_type": "bar_vertical", "annotation_type": "annotated"}',
+                               '{"continuous": true, "slanted": true, "chart_type": "area"}'])
+    assert orch.extract_metadata(IMG)["chart_type_canonical"] == "area" and len(mllm.calls) == 2
+    orch, mllm = _disamb_orch(['{"chart_type": "bar_vertical", "annotation_type": "annotated"}',
+                               '{"continuous": false, "slanted": false, "chart_type": "bar_stacked"}'])
+    meta = orch.extract_metadata(IMG)
+    assert meta["chart_type_canonical"] == "bar_vertical" and len(mllm.calls) == 2  # có hỏi nhưng giữ nguyên nhãn
+    orch, mllm = _disamb_orch(['{"chart_type": "bar_vertical", "annotation_type": "annotated"}'], enabled=False)
+    assert orch.extract_metadata(IMG)["chart_type_canonical"] == "bar_vertical" and len(mllm.calls) == 1
+
+
 def test_disambiguate_unusable_reply_or_error_keeps_label() -> None:
     """Phản hồi không hiểu được, hoặc lỗi gọi model: giữ nhãn cũ, mẫu không bị mất."""
     from src.agent.trace import TraceRecorder

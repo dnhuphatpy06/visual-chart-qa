@@ -86,7 +86,7 @@ METADATA_EXTRACTION_PROMPT_VI = """Hướng dẫn:
 Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ phân tích ảnh biểu đồ dữ liệu.
 Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đối tượng JSON với đúng các khóa dưới đây.
 
-- "chart_type_evidence": MỘT câu (tối đa 50 từ) trả lời các câu hỏi quan sát về CHÍNH ảnh này (hình dạng phần tử dữ liệu, hệ trục, cách sắp xếp). Chỉ ghi điều NHÌN THẤY, không chép lại mô tả loại biểu đồ, không lặp lại tên loại, tiêu đề hay chủ đề.
+- "chart_type_evidence": MỘT câu (tối đa 40 từ) giải thích loại biểu đồ bằng đặc điểm của chính loại đó NHÌN THẤY trên ảnh này (hình dạng phần tử dữ liệu, hệ trục, cách sắp xếp). Không chỉ lặp lại tên loại, tiêu đề hay chủ đề.
 - "chart_type": loại biểu đồ, vd biểu đồ tròn, biểu đồ tròn nhiều vòng, biểu đồ cột, biểu đồ đường, biểu đồ hộp...
 - "title": tiêu đề chính xác như hiển thị (giữ nguyên ngôn ngữ trên ảnh).
 - "legend": danh sách hoặc dict mọi mục chú giải (giữ nguyên chữ trên ảnh).
@@ -475,7 +475,7 @@ def build_classification_prompt(lang: str = "en", with_vocabulary: bool = True) 
 AREA_STACKED_LABELS: tuple[str, str] = ("area", "bar_stacked")
 
 _AREA_STACKED_PROMPT_VI = """Hướng dẫn:
-Ảnh là biểu đồ có nhiều lớp màu xếp chồng lên nhau. Chỉ cần phân biệt hai khả năng:
+Ảnh là biểu đồ có các phần tử tô màu (cột, hoặc các lớp màu xếp chồng lên nhau). Chỉ cần phân biệt hai khả năng:
 - "area": biểu đồ miền chồng.
 - "bar_stacked": biểu đồ cột chồng.
 Nhìn HÌNH DẠNG, trả lời hai câu hỏi (true/false) rồi chọn nhãn:
@@ -488,7 +488,7 @@ Chỉ xuất một đối tượng JSON, đúng dạng {"continuous": true hoặ
 """
 
 _AREA_STACKED_PROMPT_EN = """Instruction:
-The image is a chart with several stacked colored layers. You only need to tell two possibilities apart:
+The image is a chart with colored data elements (bars, or several stacked colored layers). You only need to tell two possibilities apart:
 - "area": a stacked area chart.
 - "bar_stacked": a stacked bar chart.
 Look at the SHAPE, answer two questions (true/false), then choose the label:
