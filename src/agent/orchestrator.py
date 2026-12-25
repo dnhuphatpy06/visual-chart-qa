@@ -145,7 +145,7 @@ def normalize_metadata(raw: dict[str, Any] | None) -> dict[str, Any]:
     meta = {**METADATA_DEFAULTS, **(raw or {})}
     for key in _LIST_KEYS:
         meta[key] = _as_str_list(meta.get(key))
-    for key in ("chart_type", "title", "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label", "visual_description"):
+    for key in ("chart_type_evidence", "chart_type", "title", "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label", "visual_description"):
         meta[key] = "" if meta.get(key) is None else str(meta[key]).strip()
     ann = str(meta.get("annotation_type", "")).strip().lower()
     meta["annotation_type"] = "annotated" if ann.startswith("annot") or ann in ("có", "yes", "true") else "unannotated"

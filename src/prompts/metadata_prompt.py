@@ -33,6 +33,7 @@ METADATA_EXTRACTION_PROMPT_EN = """Instruction:
 You are a vision-language model tasked with analyzing a data visualization chart image.
 Extract and return the following information as a JSON dictionary using the exact keys specified below.
 
+- "chart_type_evidence": One short sentence (at most 30 words) naming the visual cues that determine the chart type. Write it before choosing "chart_type".
 - "chart_type": e.g., pie chart, multi-ring pie chart, bar chart, line chart, box plot, etc.
 - "title": Exact chart title as shown.
 - "legend": List or dictionary of all legend entries.
@@ -47,21 +48,36 @@ Extract and return the following information as a JSON dictionary using the exac
 Only output the JSON object.
 """
 
+# Cách đọc trục: mốc trục số phải tăng/giảm dần và đúng như in trên ảnh thì tool mới nội suy được giá trị
+AXIS_READING_VI = """Cách đọc các trục:
+- Trục tung TRÁI: đọc dãy chữ ở mép trái vùng vẽ, theo thứ tự từ DƯỚI lên TRÊN. Các mốc của trục tung thường nằm thẳng trên MỘT CỘT và cách đều nhau.
+- Trục tung PHẢI: kiểm tra mép phải; nếu có dãy số riêng thì đọc từ DƯỚI lên TRÊN, không trộn với trục trái. Các mốc của trục này cũng thường nằm thẳng trên MỘT CỘT và cách đều nhau.
+- Trục hoành: đọc dãy chữ ở mép dưới, theo thứ tự từ TRÁI sang PHẢI. Các mốc của trục hoành thường nằm thẳng trên MỘT HÀNG và cách đều nhau.
+- Thanh ngang thì ngược lại: tên hạng mục nằm ở trục tung, dãy số giá trị nằm ở trục hoành.
+- Chép mỗi mốc ĐÚNG như in trên ảnh, giữ nguyên dấu chấm, dấu phẩy, dấu âm và %. Không tự thêm, bỏ hay suy ra mốc.
+- Mốc trục là chữ nằm NGOÀI vùng vẽ, thẳng hàng dọc theo trục. Số in cạnh cột, điểm hay miếng là số liệu, KHÔNG phải mốc.
+- Tên trục là dòng chữ ghi tên đại lượng hoặc đơn vị cạnh trục. Không có thì để "", không lấy tiêu đề hay chú giải thay vào.
+- Không nhìn thấy trục nào thì để danh sách rỗng [].
+"""
+
 METADATA_EXTRACTION_PROMPT_VI = """Hướng dẫn:
 Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ phân tích ảnh biểu đồ dữ liệu.
 Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đối tượng JSON với đúng các khóa dưới đây.
 
+- "chart_type_evidence": MỘT câu ngắn (tối đa 30 từ) nêu dấu hiệu nhìn thấy trên ảnh dùng để xác định loại biểu đồ. Ghi trước khi chọn "chart_type".
 - "chart_type": loại biểu đồ, vd biểu đồ tròn, biểu đồ tròn nhiều vòng, biểu đồ cột, biểu đồ đường, biểu đồ hộp...
 - "title": tiêu đề chính xác như hiển thị (giữ nguyên ngôn ngữ trên ảnh).
 - "legend": danh sách hoặc dict mọi mục chú giải (giữ nguyên chữ trên ảnh).
 - "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
 - "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
-- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng). Nhìn cả mép PHẢI: nếu ở đó có dãy số thì ghi vào "right_y_axis_tickers", không gộp vào "y_axis_tickers".
+- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Nhìn cả mép PHẢI: nếu ở đó có dãy số thì ghi vào "right_y_axis_tickers", không gộp vào "y_axis_tickers".
 - "annotation_type": "annotated" hoặc "unannotated".
   - "annotated": giá trị số được in trực tiếp trên biểu đồ.
   - "unannotated": không in giá trị số.
 - "visual_description": tóm tắt ngắn gọn cấu trúc trực quan của biểu đồ.
+
+""" + AXIS_READING_VI + """
 Chỉ xuất đối tượng JSON.
 """
 
@@ -157,8 +173,14 @@ def render_chart_type_guide_vi() -> str:
     """
     lines = [
         "Các loại biểu đồ và cách phân loại. Nhìn HÌNH DẠNG của phần tử dữ liệu, không dựa vào màu sắc, tiêu đề hay chủ đề.",
-        "Kiểm tra lần lượt từ Bước 1. Gặp điều kiện đúng đầu tiên thì chọn nhãn đó và dừng.",
+        "Đọc trục xong rồi mới phân loại. Gặp điều kiện đúng đầu tiên thì chọn nhãn đó và dừng.",
         "Vị trí số in trên biểu đồ (nếu có) chỉ là bằng chứng phụ để xác nhận loại; biểu đồ không in số vẫn thuộc loại đó.",
+    ]
+    lines += [
+        "",
+        "Bước 0. ĐỌC TRỤC trước khi chọn nhãn",
+        "- Nhìn lần lượt mép TRÁI, mép PHẢI và mép DƯỚI của vùng vẽ: mỗi mép có trục không, trên đó là dãy số hay tên hạng mục.",
+        "- Không có hệ trục hoành - tung: xét Bước 1. Có hệ trục: bỏ qua Bước 1, xét từ Bước 2.",
     ]
     for heading, items in CHART_TYPE_STEPS_VI:
         lines.append("")
@@ -184,13 +206,13 @@ _VI_ANNOT_OLD = (
     '  - "annotated": giá trị số được in trực tiếp trên biểu đồ.\n'
     '  - "unannotated": không in giá trị số.'
 )
-_VI_OUTPUT_ORDER ='Ghi "chart_type" và "annotation_type" ĐẦU TIÊN trong đối tượng JSON (phòng khi phản hồi bị cắt giữa chừng).'
 _VI_TAIL = "Chỉ xuất đối tượng JSON."
 
 _VOCAB_HINT_EN = 'For "chart_type", prefer one of: {vocab}.'
 _VOCAB_HINT_VI = 'Với "chart_type", ưu tiên dùng một trong các tên: {vocab}.'
 
 METADATA_DEFAULTS: dict[str, Any] = {
+    "chart_type_evidence": "",
     "chart_type": "",
     "title": "",
     "legend": [],
@@ -244,7 +266,7 @@ def build_metadata_prompt(lang: str = "en", with_vocabulary: bool = True) -> str
         head = base.replace(_VI_CHART_TYPE_LINE_OLD, _VI_CHART_TYPE_LINE_NEW).replace(_VI_LEGEND_LINE_OLD, _VI_LEGEND_LINE_NEW)
         head = head.replace(_VI_DESC_LINE_OLD, _VI_DESC_LINE_NEW).replace(_VI_ANNOT_OLD, ANNOTATION_RULE_VI)
         head = head.rsplit(_VI_TAIL, 1)[0].rstrip()
-        return head + "\n\n" + render_chart_type_guide_vi() + "\n" + _VI_OUTPUT_ORDER + "\n" + _VI_TAIL + "\n"
+        return head + "\n\n" + render_chart_type_guide_vi() + "\n" + _VI_TAIL + "\n"
     hint = _VOCAB_HINT_EN.format(vocab=chart_type_vocabulary(lang))
     return base.rstrip() + "\n" + hint + "\n"
 
@@ -305,6 +327,8 @@ Hãy trích xuất các thông tin còn lại dưới dạng MỘT đối tượ
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
 - "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Nhìn cả mép PHẢI: nếu ở đó có dãy số thì ghi vào "right_y_axis_tickers", không gộp vào "y_axis_tickers".
 - "visual_description": MỘT câu ngắn (tối đa 30 từ) tóm tắt cấu trúc trực quan của biểu đồ.
+
+""" + AXIS_READING_VI + """
 Chỉ xuất đối tượng JSON.
 """
 

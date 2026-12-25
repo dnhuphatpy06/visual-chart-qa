@@ -239,7 +239,7 @@ class ChartAgent:
                     icl_example=icl_key)
         user_prompt = self.prompts.agent_user_prompt(
             query=query,
-            metadata_json=json.dumps({k: v for k, v in metadata.items() if k not in ("chart_type_canonical", "chart_family")}, ensure_ascii=False, indent=1),
+            metadata_json=json.dumps({k: v for k, v in metadata.items() if k not in ("chart_type_canonical", "chart_family", "chart_type_evidence")}, ensure_ascii=False, indent=1),
             chart_type=chart_type,
             toolset=self.toolset,
             tool_definitions=cfg.tool_definitions,

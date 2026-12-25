@@ -158,6 +158,17 @@ def test_vi_chart_type_labels_are_canonical_and_shared() -> None:
     for key in METADATA_DEFAULTS:  # đổi dòng chart_type/legend không được làm mất khóa nào của N.1.3
         assert f'"{key}"' in p1, key
     assert p1.rstrip().endswith("Chỉ xuất đối tượng JSON.")
+    # thứ tự mô tả khóa giống bản EN; quy trình phân loại vẫn đọc trục trước
+    def key_order(text: str) -> list[str]:
+        return [line.split('"')[1] for line in text.split("Cách đọc các trục")[0].splitlines() if line.startswith('- "')]
+
+    assert key_order(p1) == key_order(build_metadata_prompt("en", with_vocabulary=False))
+    for text in (p1, retry):
+        assert text.index("Bước 0. ĐỌC TRỤC") < text.index("Bước 1.")
+    given = get_prompts("vi").metadata_given_class("line", "unannotated")
+    for text in (p1, given):  # mô tả khóa JSON trước, rồi mới đến hướng dẫn đọc trục
+        assert text.index('- "visual_description"') < text.index("Cách đọc các trục")
+    assert p1.index("Cách đọc các trục") < p1.index("Các loại biểu đồ và cách phân loại")
 
 
 def test_en_metadata_prompt_unchanged_by_vi_labels() -> None:
