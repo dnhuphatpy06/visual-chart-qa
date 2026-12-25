@@ -132,7 +132,7 @@ def test_metadata_salvage_truncated_json_without_retry() -> None:
     assert len(mllm.calls) == 1
     assert meta["chart_type_canonical"] == "area" and meta["annotation_type"] == "annotated"
     stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
-    assert stage["parse_ok"] is False and stage["salvaged"] == ["annotation_type", "chart_type"]
+    assert stage["parse_ok"] is False and stage["salvaged"] == ["annotation_type", "chart_type", "title"]
     assert stage["chart_type_retry"] is None
 
 
@@ -566,7 +566,7 @@ def test_metadata_token_limits_from_config() -> None:
     from src.agent.chart_agent import ChartAgent, ChartAgentConfig
 
     orch = ChartAgent(ScriptedMLLM([]), config=ChartAgentConfig()).orchestrator
-    assert (orch.metadata_max_tokens, orch.repair_max_tokens) == (1024, 512)
+    assert (orch.metadata_max_tokens, orch.repair_max_tokens) == (768, 512)
     cfg = ChartAgentConfig.from_dict({"metadata_max_tokens": 900, "repair_max_tokens": 600})
     orch = ChartAgent(ScriptedMLLM([]), config=cfg).orchestrator
     assert (orch.metadata_max_tokens, orch.repair_max_tokens) == (900, 600)
@@ -589,3 +589,89 @@ def test_metadata_report_shows_labels_prompts_and_responses() -> None:
     assert "data:image/jpeg;base64," in page and "Gia tri cua A?" in page and 'class="chg"' in page
     assert "No tick was read" in page and "&lt;b&gt;x&lt;/b&gt;" in page and "<b>x</b>" not in page
     assert 'data-wrong="1"' in page and 'data-repaired="1"' in page
+
+
+# ----------------------------------------------------------------------------------------------
+# Metadata hai lượt + JSON bị cắt + chặn lặp
+# ----------------------------------------------------------------------------------------------
+def _two_step_orch(replies: list[str]):
+    """Orchestrator hai lượt + MLLM giả."""
+    from src.agent.orchestrator import ChartOrchestrator
+
+    mllm = ScriptedMLLM(replies)
+    return ChartOrchestrator(mllm, lang="vi", two_step_metadata=True), mllm
+
+
+def test_two_step_passes_read_info_to_type_prompt() -> None:
+    """Lượt 1 đọc trọn vẹn: kết quả được chèn vào prompt lượt 2; mỗi lượt chỉ giữ khóa của mình."""
+    from src.agent.trace import TraceRecorder
+
+    orch, mllm = _two_step_orch([
+        '{"title": "Doanh thu", "y_axis_tickers": [0%, 20%], "x_axis_tickers": ["2020"], "chart_type": "pie"}',
+        '{"chart_type_evidence": "Hai trục tung.", "chart_type": "combination", "annotation_type": "annotated", "title": "sai"}',
+    ])
+    trace = TraceRecorder("t", None, echo=False)
+    meta = orch.extract_metadata(IMG, trace)
+    first, second = mllm.calls[0][0].text, mllm.calls[1][0].text
+    assert "legend" in first and "chart_type_evidence" not in first and "annotation_type" not in first
+    assert "chart_type_evidence" in second and '"title": "Doanh thu"' in second and len(mllm.calls[1][0].images) == 1
+    assert meta["title"] == "Doanh thu" and meta["y_axis_tickers"] == ["0%", "20%"]
+    assert meta["chart_type_canonical"] == "combination" and meta["annotation_type"] == "annotated"
+    stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
+    assert stage["two_step"] is True and stage["parse_ok"] is True
+    assert [c["purpose"] for c in trace.data["mllm_calls"]] == ["metadata_read", "metadata"]
+
+
+def test_two_step_truncated_read_keeps_finished_keys_and_is_not_forwarded() -> None:
+    """Lượt 1 bị lặp đến hết token: giữ khóa đã viết xong, bỏ danh sách dở, không đưa vào prompt lượt 2."""
+    looped = '{"title": "Bơm ròng", "legend": {"A": "x"}, "y_axis_tickers": ["0", "5"], "x_axis_tickers": ["9/24", "9/24", "9/'
+    orch, mllm = _two_step_orch([looped, '{"chart_type": "combination", "annotation_type": "unannotated"}'])
+    meta = orch.extract_metadata(IMG)
+    assert len(mllm.calls) == 2 and "Bơm ròng" not in mllm.calls[1][0].text
+    assert meta["title"] == "Bơm ròng" and meta["y_axis_tickers"] == ["0", "5"] and meta["x_axis_tickers"] == []
+    assert meta["chart_type_canonical"] == "combination"
+
+
+def test_two_step_config_and_default_yaml() -> None:
+    """`agent.two_step_metadata` đi từ cấu hình vào orchestrator; default.yaml bật và giới hạn 768 token."""
+    from src.config import load_project_config
+
+    agent = load_project_config()["agent"]
+    assert agent["two_step_metadata"] is True and agent["metadata_max_tokens"] == 768
+    orch = ChartAgent(ScriptedMLLM([]), config=ChartAgentConfig.from_dict(agent)).orchestrator
+    assert orch.two_step_metadata is True and orch.metadata_max_tokens == 768
+
+
+def test_break_repetition() -> None:
+    """Chỉ chặn khi đoạn cuối lặp đủ nhiều; nhãn lặp vài lần và dãy chữ số 0 của số lớn không bị chặn."""
+    from src.mllm.anti_loop import next_in_loop
+
+    label = [9, 11, 2, 4, 8]
+    assert next_in_loop([1] + label * 4) is None
+    assert next_in_loop([1] + label * 10) == 9
+    assert next_in_loop([1] + label * 10 + label[:2]) == 2
+    assert next_in_loop([1] + [0] * 12) is None and next_in_loop([1] + [0] * 30) == 0
+    assert next_in_loop(list(range(500))) is None
+
+
+def test_metadata_report_shows_raw_and_processing() -> None:
+    """Mỗi lượt gọi trong báo cáo có phản hồi thô và các bước pipeline xử lý; bảng có cột model viết thô."""
+    from src.agent.trace import TraceRecorder
+    from src.visualization.metadata_report import render_metadata_report
+
+    looped = '{"title": "Bơm ròng", "y_axis_tickers": [0%, 5%], "x_axis_tickers": ["9/24", "9/24", "9/'
+    orch, _ = _two_step_orch([looped, '{"chart_type": "Combination Chart", "annotation_type": "unannotated", "title": "khác"}'])
+    trace = TraceRecorder("t", None, echo=False)
+    meta = orch.extract_metadata(IMG, trace)
+    read, kind = trace.data["mllm_calls"]
+    notes = " ".join(read["processing"])
+    assert "giữ 2 khóa" in notes and "KHÔNG chèn" in notes and "ngoặc kép" in notes
+    assert read["parsed"] == {"title": "Bơm ròng", "y_axis_tickers": ["0%", "5%"]} and read["response"] == looped
+    assert "Bỏ khóa không thuộc lượt này: title." in kind["processing"]
+    item = {"sample_id": "m1", "image": IMG, "lang": "vi", "gt_type": "combination", "gt_annot": "unannotated",
+            "metadata_first": meta, "metadata_final": meta, "calls": trace.data["mllm_calls"], "stages": trace.data["stages"]}
+    with tempfile.TemporaryDirectory() as tmp:
+        page = render_metadata_report([item], Path(tmp) / "r.html").read_text(encoding="utf-8")
+    assert "Phản hồi thô của model" in page and "Pipeline xử lý" in page and "Model viết (gộp các lượt)" in page
+    assert "&quot;9/24&quot;, &quot;9/" in page and "Combination Chart" in page
+

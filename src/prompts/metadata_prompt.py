@@ -17,6 +17,8 @@
   `agent.metadata_repair_rounds`, luật ở src/agent/metadata_check.py).
 - `render_evidence_examples(lang)`: few-shot cho `chart_type_evidence`, chỉ nối khi `with_vocabulary=True` và cờ
   `USE_EVIDENCE_EXAMPLES` bật (mặc định TẮT).
+- `build_metadata_read_prompt` + `build_metadata_type_prompt`: chế độ HAI LƯỢT (`agent.two_step_metadata`): lượt 1 đọc
+  chữ/số in trên ảnh, lượt 2 phân loại (evidence, chart_type, annotation_type, mô tả), có kèm kết quả lượt 1.
 - `METADATA_DEFAULTS`: giá trị mặc định khi model bỏ sót khóa.
 
 Usage:
@@ -27,6 +29,7 @@ Usage:
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from src.prompts.chart_types import chart_type_vocabulary
@@ -60,6 +63,14 @@ AXIS_READING_VI = """Cách đọc các trục:
 - Mốc trục là chữ nằm NGOÀI vùng vẽ, thẳng hàng dọc theo trục. Số in cạnh cột, điểm hay miếng là số liệu, KHÔNG phải mốc.
 - Tên trục là dòng chữ ghi tên đại lượng hoặc đơn vị cạnh trục. Không có thì để "", không lấy tiêu đề hay chú giải thay vào.
 - Không nhìn thấy trục nào thì để danh sách rỗng [].
+"""
+
+# Hai luật chống JSON hỏng, dùng cho lượt ĐỌC thông tin và lượt hỏi lại trục
+TICK_RULES_VI = """- Mỗi mốc là MỘT chuỗi trong ngoặc kép: ["0%", "20%"], KHÔNG viết [0%, 20%].
+- Trục có nhiều nhãn GIỐNG NHAU liền nhau (vd "1/24", "1/24", "1/24", "2/24") thì mỗi nhãn chỉ ghi MỘT lần: ["1/24", "2/24"]. Hết nhãn khác thì đóng danh sách và viết tiếp khóa sau.
+"""
+TICK_RULES_EN = """- Write every tick as a quoted string: ["0%", "20%"], NOT [0%, 20%].
+- When identical labels follow each other on an axis (e.g. "1/24", "1/24", "1/24", "2/24"), write each one ONCE: ["1/24", "2/24"]. When no new label is left, close the list and go on to the next key.
 """
 
 METADATA_EXTRACTION_PROMPT_VI = """Hướng dẫn:
@@ -530,11 +541,11 @@ _AXIS_REPAIR_VI = """Hướng dẫn:
 {issues}
 Hãy nhìn lại ảnh và trả về MỘT đối tượng JSON đúng các khóa sau:
 {type_keys}- "x_axis_label", "y_axis_label", "right_y_axis_label": tên trục in trên ảnh (chuỗi, "" nếu không có).
-- "x_axis_tickers": các nhãn trên trục hoành, từ trái sang phải.
 - "y_axis_tickers": các nhãn trên trục tung bên trái, từ dưới lên trên.
 - "has_right_y_axis": true nếu có các nhãn số ở mép PHẢI biểu đồ, ngược lại false.
 - "right_y_axis_tickers": các nhãn trên trục tung bên phải, từ dưới lên trên.
-Chỉ ghi nhãn (số hoặc chữ) thật sự in trên ảnh, tối đa 20 mốc mỗi danh sách. Trục không tồn tại thì để danh sách rỗng [], KHÔNG tự suy ra.
+- "x_axis_tickers": các nhãn trên trục hoành, từ trái sang phải.
+{tick_rules}Chỉ ghi nhãn (số hoặc chữ) thật sự in trên ảnh, tối đa 20 mốc mỗi danh sách. Trục không tồn tại thì để danh sách rỗng [], KHÔNG tự suy ra.
 Chỉ xuất đối tượng JSON.
 """
 
@@ -543,11 +554,11 @@ _AXIS_REPAIR_EN = """Instruction:
 {issues}
 Look at the image again and return ONE JSON object with exactly these keys:
 {type_keys}- "x_axis_label", "y_axis_label", "right_y_axis_label": axis titles printed on the image (strings, "" if none).
-- "x_axis_tickers": labels on the horizontal axis, left to right.
 - "y_axis_tickers": labels on the left vertical axis, bottom to top.
 - "has_right_y_axis": true if there are numeric labels on the RIGHT edge of the chart, false otherwise.
 - "right_y_axis_tickers": labels on the right vertical axis, bottom to top.
-Only write labels that are really printed, at most 20 per list. If an axis does not exist, use an empty list []; do NOT infer it.
+- "x_axis_tickers": labels on the horizontal axis, left to right.
+{tick_rules}Only write labels that are really printed, at most 20 per list. If an axis does not exist, use an empty list []; do NOT infer it.
 Only output the JSON object.
 """
 
@@ -574,7 +585,8 @@ def build_axis_repair_prompt(lang: str, chart_type: str, issues: list[dict[str, 
                 else "The image is a {chart_type}. The previous reading of its axes has problems:")
         type_keys = ""
     return (_AXIS_REPAIR_VI if vi else _AXIS_REPAIR_EN).format(
-        head=head.format(chart_type=chart_type), issues=lines, type_keys=type_keys)
+        head=head.format(chart_type=chart_type), issues=lines, type_keys=type_keys,
+        tick_rules=TICK_RULES_VI if vi else TICK_RULES_EN)
 
 
 def build_metadata_given_class_prompt(lang: str, chart_type: str, annotation_type: str) -> str:
@@ -592,3 +604,107 @@ def build_metadata_given_class_prompt(lang: str, chart_type: str, annotation_typ
     if lang == "vi":
         return _GIVEN_CLASS_VI.format(chart_type=chart_type, annotation_type=ann, annotation_desc=_ANNOT_DESC_VI[ann])
     return _GIVEN_CLASS_EN.format(chart_type=chart_type, annotation_type=ann)
+
+
+# ----------------------------------------------------------------------------------------------
+# Chế độ HAI LƯỢT (`agent.two_step_metadata`): lượt 1 đọc chữ/số in trên ảnh, lượt 2 phân loại biểu đồ
+# ----------------------------------------------------------------------------------------------
+_READ_PROMPT_VI = """Hướng dẫn:
+Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ đọc ảnh biểu đồ dữ liệu.
+Hãy ĐỌC các thông tin in trên ảnh và trả về MỘT đối tượng JSON với đúng các khóa dưới đây, không thêm khóa nào khác.
+
+- "title": tiêu đề chính xác như hiển thị (giữ nguyên ngôn ngữ trên ảnh).
+- "legend": danh sách chuỗi tên các mục chú giải (giữ nguyên chữ trên ảnh, không dùng dict), tối đa 15 mục.
+- "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
+- "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
+- "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
+- "y_axis_tickers", "right_y_axis_tickers", "x_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Nhìn cả mép PHẢI: nếu ở đó có dãy số thì ghi vào "right_y_axis_tickers", không gộp vào "y_axis_tickers".
+
+""" + AXIS_READING_VI + TICK_RULES_VI + """
+Chỉ xuất đối tượng JSON.
+"""
+
+_READ_PROMPT_EN = """Instruction:
+You are a vision-language model tasked with reading a data visualization chart image.
+Read the information printed on the image and return it as a JSON dictionary using exactly the keys below, with no extra keys.
+
+- "title": Exact chart title as shown.
+- "legend": List or dictionary of all legend entries.
+- "highlevel_legend_categories" and "finegrained_legend_subcategories": If the chart shows category hierarchy, list both, even if names overlap.
+- "legend_embedded": true if legend is within the chart; false if outside.
+- "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": Axis labels (strings). May be empty.
+- "y_axis_tickers", "right_y_axis_tickers", "x_axis_tickers", "color_bar_tickers", "radial_axis_tickers": Tick values (List, at most 20 each). May be empty.
+""" + TICK_RULES_EN + """Only output the JSON object.
+"""
+
+_TYPE_HEAD_STEP2_VI = """Hướng dẫn:
+Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ phân loại ảnh biểu đồ dữ liệu.
+Hãy trả về MỘT đối tượng JSON với đúng các khóa dưới đây, không thêm khóa nào khác.
+"""
+
+_TYPE_HEAD_STEP2_EN = """Instruction:
+You are a vision-language model tasked with classifying a data visualization chart image.
+Return ONE JSON dictionary with exactly the keys below, with no extra keys.
+"""
+
+_READ_INFO_VI = "Thông tin đã đọc từ chính ảnh này ở lượt trước (để tham khảo, có thể thiếu hoặc sai; ảnh là căn cứ chính):"
+_READ_INFO_EN = "Information already read from this same image (for reference, may be incomplete or wrong; the image is the ground truth):"
+_MAX_INFO_ITEMS = 20
+
+
+def _key_line(prompt: str, key: str) -> str:
+    """Dòng mô tả khóa `key` trong prompt metadata một lượt.
+
+    Args:
+        prompt: Prompt gốc.
+        key: Tên khóa.
+
+    Returns:
+        Dòng bắt đầu bằng `- "key":`.
+    """
+    return next(line for line in prompt.splitlines() if line.startswith(f'- "{key}":'))
+
+
+def build_metadata_read_prompt(lang: str = "en") -> str:
+    """Prompt lượt 1 của chế độ hai lượt: chỉ đọc tiêu đề, chú giải, tên trục và mốc trục.
+
+    Args:
+        lang: "en" | "vi".
+
+    Returns:
+        Prompt hoàn chỉnh.
+    """
+    return _READ_PROMPT_VI if lang == "vi" else _READ_PROMPT_EN
+
+
+def build_metadata_type_prompt(lang: str = "en", read_info: dict[str, Any] | None = None, with_vocabulary: bool = True) -> str:
+    """Prompt lượt 2 của chế độ hai lượt: evidence, loại biểu đồ, ký hiệu số, mô tả trực quan.
+
+    Args:
+        lang: "en" | "vi".
+        read_info: JSON lượt 1 đọc được (None/rỗng = không chèn, khi lượt 1 hỏng).
+        with_vocabulary: Nối danh sách tên loại biểu đồ (như prompt metadata một lượt).
+
+    Returns:
+        Prompt hoàn chỉnh.
+    """
+    vi = lang == "vi"
+    base = METADATA_EXTRACTION_PROMPT_VI if vi else METADATA_EXTRACTION_PROMPT_EN
+    keys = [_key_line(base, "chart_type_evidence")]
+    if vi:
+        keys.append(_VI_CHART_TYPE_LINE_NEW if with_vocabulary else _key_line(base, "chart_type"))
+        keys += [ANNOTATION_RULE_VI, _VI_DESC_LINE_NEW]
+    else:
+        start = base.index('- "annotation_type":')
+        keys += [_key_line(base, "chart_type"), base[start:base.index('- "visual_description":')].rstrip(),
+                 _key_line(base, "visual_description")]
+    blocks = [(_TYPE_HEAD_STEP2_VI if vi else _TYPE_HEAD_STEP2_EN) + "\n" + "\n".join(keys)]
+    if read_info:
+        info = {k: v[:_MAX_INFO_ITEMS] if isinstance(v, list) else v for k, v in read_info.items()}
+        blocks.append((_READ_INFO_VI if vi else _READ_INFO_EN) + "\n" + json.dumps(info, ensure_ascii=False))
+    if with_vocabulary:
+        blocks.append(render_chart_type_guide_vi() if vi else _VOCAB_HINT_EN.format(vocab=chart_type_vocabulary(lang)))
+        if USE_EVIDENCE_EXAMPLES:
+            blocks.append(render_evidence_examples(lang))
+    tail = _VI_TAIL if vi else "Only output the JSON object."
+    return "\n\n".join(blocks) + "\n" + tail + "\n"

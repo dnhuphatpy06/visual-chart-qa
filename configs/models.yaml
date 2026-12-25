@@ -56,6 +56,7 @@ models:
     load_in_4bit: true
     temperature: 0.0
     max_tokens: 1024
+    loop_repeats: 10      # doan lap lien tiep >= 10 lan thi chan lap tiep (src/mllm/anti_loop.py); 0 = tat
     max_pixels: 1003520   # 1280*28*28: gioi han ~1280 token anh/mau; anh ChartX lon nhat 13.5MP se tran VRAM T4 neu khong gioi han
     notes: "Lua chon open-source hang dau cho tieng Viet + bieu do; chay tot tren Kaggle T4 (4-bit)"
 

@@ -217,8 +217,21 @@ def _balanced_json_candidates(text: str) -> list[str]:
     return out
 
 
+def quote_bare_units(text: str) -> str:
+    """Thêm ngoặc kép cho giá trị dạng `20%` / `10°` mà model ghi trần trong danh sách (JSON không hợp lệ).
+
+    Args:
+        text: Chuỗi JSON.
+
+    Returns:
+        Chuỗi đã thêm ngoặc kép.
+    """
+    return re.sub(r'(?<=[\[,:])(\s*)(-?\d[\d.]*\s?[%°])(?=\s*[,\]}])', r'\1"\2"', text)
+
+
 def parse_json_object(text: str | None) -> dict[str, Any] | None:
-    """Phân tích đối tượng JSON từ phản hồi (chịu được ```json```, dấu phẩy thừa, true/false kiểu Python).
+    """Phân tích đối tượng JSON từ phản hồi (chịu được ```json```, dấu phẩy thừa, true/false kiểu Python, số `20%`/`10°`
+    không có ngoặc kép).
 
     Args:
         text: Phản hồi.
@@ -232,7 +245,8 @@ def parse_json_object(text: str | None) -> dict[str, Any] | None:
     for block in fenced + [text]:
         candidates.extend(_balanced_json_candidates(block))
     for cand in sorted(candidates, key=len, reverse=True):
-        for attempt in (cand, re.sub(r",\s*([}\]])", r"\1", cand)):
+        trimmed = re.sub(r",\s*([}\]])", r"\1", cand)
+        for attempt in (cand, trimmed, quote_bare_units(trimmed)):
             try:
                 obj = json.loads(attempt)
                 if isinstance(obj, dict):
@@ -247,6 +261,30 @@ def parse_json_object(text: str | None) -> dict[str, Any] | None:
             except (ValueError, SyntaxError):
                 pass
     return None
+
+
+def salvage_json_object(text: str | None) -> dict[str, Any]:
+    """Lấy mọi cặp `"khóa": giá trị` đã viết XONG từ JSON hỏng/bị cắt giữa chừng.
+
+    Giá trị đang dở (vd danh sách mốc trục bị lặp đến hết max_tokens) bị bỏ, không ghi dữ liệu thiếu. Khóa của đối
+    tượng lồng bên trong cũng được lấy, nên nơi gọi phải lọc theo tập khóa mình cần.
+
+    Args:
+        text: Phản hồi thô của model.
+
+    Returns:
+        Dict khóa -> giá trị (lấy lần xuất hiện đầu tiên).
+    """
+    text = quote_bare_units(text or "")
+    decoder = json.JSONDecoder()
+    out: dict[str, Any] = {}
+    for match in re.finditer(r'"(\w+)"\s*:\s*', text):
+        try:
+            value, _ = decoder.raw_decode(text, match.end())
+        except ValueError:
+            continue
+        out.setdefault(match.group(1), value)
+    return out
 
 
 def salvage_json_string_fields(text: str | None, keys: tuple[str, ...] = ("chart_type", "annotation_type")) -> dict[str, str]:

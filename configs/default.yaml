@@ -42,6 +42,10 @@ agent:
   # Tách lời gọi metadata: lượt 1 chỉ hỏi chart_type + annotation_type (JSON ngắn, ít lỗi lặp/cắt cụt), lượt 2 trích
   # phần còn lại với hai giá trị đã biết. Thêm một lượt gọi ngắn; mặc định tắt (một lượt metadata như paper).
   split_classification: false
+  # Metadata HAI LƯỢT: lượt 1 đọc tiêu đề/chú giải/tên trục/mốc trục, lượt 2 phân loại (chart_type_evidence, chart_type,
+  # annotation_type, visual_description), có kèm JSON lượt 1 nếu đọc trọn vẹn. false = một lượt như paper.
+  # split_classification bật thì chế độ đó được ưu tiên.
+  two_step_metadata: true
   # Lượt phân biệt area <-> bar_stacked: khi loại biểu đồ ra area hoặc bar_stacked thì gọi thêm MỘT lượt ngắn chỉ chọn giữa
   # hai nhãn (miền chồng 100% ít mốc hay bị nhầm thành cột chồng). Mặc định tắt; bật: --set agent.disambiguate_area_stacked=true
   disambiguate_area_stacked: false
@@ -49,7 +53,7 @@ agent:
   # hoặc có trục tung phải đáng ngờ (khi đó cột/đường/miền được xét lại có phải combination không). Giá trị = số vòng tối đa (0 = tắt). Bật: --set agent.metadata_repair_rounds=1
   metadata_repair_rounds: 0
   # Giới hạn token của JSON metadata và của mỗi lượt hỏi lại trục (chỉ là trần; JSON bị cắt thì mất thông tin)
-  metadata_max_tokens: 1024
+  metadata_max_tokens: 768
   repair_max_tokens: 512
   # Định nghĩa tool đưa vào prompt: "full" (toàn bộ N.1.2) hoặc "relevant" (chỉ tool hợp loại biểu đồ + universal)
   tool_definitions: full

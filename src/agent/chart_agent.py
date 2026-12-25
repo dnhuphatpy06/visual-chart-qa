@@ -62,9 +62,10 @@ class ChartAgentConfig:
     use_few_shot_icl: bool = True
     question_classifier: str = "llm"
     split_classification: bool = False
+    two_step_metadata: bool = False
     disambiguate_area_stacked: bool = False
     metadata_repair_rounds: int = 0
-    metadata_max_tokens: int = 1024
+    metadata_max_tokens: int = 768
     repair_max_tokens: int = 512
     tool_definitions: str = "full"
     include_chart_type_guide: bool = True
@@ -116,6 +117,7 @@ class ChartAgent:
         self.orchestrator = ChartOrchestrator(
             orchestrator_mllm or reasoning_mllm, lang=self.cfg.lang, question_classifier=self.cfg.question_classifier,
             split_classification=self.cfg.split_classification,
+            two_step_metadata=self.cfg.two_step_metadata,
             disambiguate_area_stacked=self.cfg.disambiguate_area_stacked,
             repair_rounds=self.cfg.metadata_repair_rounds,
             metadata_max_tokens=self.cfg.metadata_max_tokens, repair_max_tokens=self.cfg.repair_max_tokens,

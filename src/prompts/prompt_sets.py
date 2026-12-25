@@ -40,6 +40,8 @@ class PromptSet:
         classify: Prompt phân loại ngắn (chỉ `chart_type` + `annotation_type`), dùng khi bật tách lời gọi.
         metadata_given_class: Hàm `(chart_type, annotation_type) -> prompt` metadata cho lượt 2 của chế độ tách lời gọi.
         area_vs_stacked: Prompt lượt phân biệt area <-> bar_stacked (bật bằng `agent.disambiguate_area_stacked`).
+        metadata_read: Prompt lượt 1 của chế độ hai lượt (đọc tiêu đề, chú giải, trục).
+        metadata_type: Hàm `(thông tin lượt 1 | None) -> prompt` phân loại biểu đồ ở lượt 2.
         axis_repair: Hàm `(chart_type, issues, check_type) -> prompt` hỏi lại thông tin trục (bật bằng `agent.metadata_repair_rounds`).
     """
 
@@ -56,6 +58,8 @@ class PromptSet:
     metadata_given_class: Callable[[str, str], str] | None = None
     area_vs_stacked: str = ""
     axis_repair: Callable[[str, list[dict[str, str]], bool], str] | None = None
+    metadata_read: str = ""
+    metadata_type: Callable[[dict | None], str] | None = None
 
     @property
     def baseline_zeroshot(self) -> str:
@@ -145,6 +149,8 @@ _PROMPT_SETS = {
         lang="en",
         system_prompt=ap.SYSTEM_PROMPT_EN,
         metadata_extraction=mp.build_metadata_prompt("en"),
+        metadata_read=mp.build_metadata_read_prompt("en"),
+        metadata_type=lambda info: mp.build_metadata_type_prompt("en", info),
         question_type=mp.QUESTION_TYPE_PROMPT_TEMPLATE_EN,
         obs_no_code=ap.OBS_NO_CODE_EN,
         force_answer=ap.FORCE_ANSWER_EN,
@@ -160,6 +166,8 @@ _PROMPT_SETS = {
         lang="vi",
         system_prompt=ap.SYSTEM_PROMPT_VI,
         metadata_extraction=mp.build_metadata_prompt("vi"),
+        metadata_read=mp.build_metadata_read_prompt("vi"),
+        metadata_type=lambda info: mp.build_metadata_type_prompt("vi", info),
         question_type=mp.QUESTION_TYPE_PROMPT_TEMPLATE_VI,
         obs_no_code=ap.OBS_NO_CODE_VI,
         force_answer=ap.FORCE_ANSWER_VI,

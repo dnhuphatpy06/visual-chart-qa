@@ -11,6 +11,9 @@ Bổ sung của đồ án:
   dùng MLLM như paper, nếu phản hồi không phân tích được thì lùi về luật.
 - Lượt phân biệt area <-> bar_stacked (`disambiguate_area_stacked`, opt-in): miền chồng 100% ít mốc hay bị phân loại
   thành cột chồng; khi lượt phân loại chính trả một trong hai nhãn này thì gọi thêm MỘT lượt ngắn chỉ chọn giữa hai nhãn.
+- Hai lượt metadata (`two_step_metadata`): lượt 1 đọc tiêu đề/chú giải/trục, lượt 2 phân loại biểu đồ và ký hiệu số,
+  kèm kết quả lượt 1 nếu lượt 1 đọc trọn vẹn.
+- JSON bị cắt (vd model lặp mốc trục đến hết token): giữ mọi khóa đã viết xong.
 - Hỏi lại thông tin trục (`repair_axes`, opt-in): biểu đồ có hệ trục mà thiếu mốc hoặc trục tung phải đáng ngờ
   (luật ở src/agent/metadata_check.py) thì gọi thêm lượt ngắn chỉ hỏi các trục, tối đa `repair_rounds` vòng. Cột/đường/
   miền có trục phải thì lượt đó xét lại cả loại biểu đồ (combination hay bị đọc thành cột hoặc đường).
@@ -38,7 +41,12 @@ from src.agent.metadata_check import find_axis_issues, merge_axis_repair, needs_
 from src.agent.trace import TraceRecorder
 from src.mllm.base import BaseMLLM, MultimodalMessage
 from src.prompts import get_prompts
-from src.prompts.answer_parsing import parse_json_object, salvage_json_string_fields
+from src.prompts.answer_parsing import (
+    parse_json_object,
+    quote_bare_units,
+    salvage_json_object,
+    salvage_json_string_fields,
+)
 from src.prompts.chart_types import canonicalize_chart_type, chart_family
 from src.prompts.metadata_prompt import AREA_STACKED_LABELS, METADATA_DEFAULTS
 
@@ -46,6 +54,12 @@ _LIST_KEYS = (
     "legend", "highlevel_legend_categories", "finegrained_legend_subcategories",
     "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers",
 )
+
+# Khóa của từng lượt trong chế độ hai lượt; lượt này không được ghi đè khóa của lượt kia
+_TYPE_KEYS = ("chart_type_evidence", "chart_type", "annotation_type", "visual_description")
+_READ_KEYS = tuple(k for k in METADATA_DEFAULTS if k not in _TYPE_KEYS)
+_AXIS_KEYS = ("x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "x_axis_label", "y_axis_label",
+              "right_y_axis_label", "has_right_y_axis", "has_bars", "has_lines", "bar_series", "line_series")
 
 # Luật phân loại câu hỏi (EN + VI). Qualitative: hỏi tên/đối tượng/màu/xu hướng; numeric: hỏi số lượng/giá
 # trị.
@@ -61,6 +75,46 @@ _NUMERIC_PATTERNS = [
     r"\b(difference|sum|total|average|mean|median|ratio|percentage|percent|times|growth|increase by|decrease by|range|iqr|quartile)\b",
     r"\b(bao nhiêu|giá trị|tổng|trung bình|chênh lệch|tỷ lệ|tỉ lệ|phần trăm|gấp|trung vị|số lượng)\b",
 ]
+
+
+def _note(trace: TraceRecorder | None, *lines: str, parsed: dict[str, Any] | None = None) -> None:
+    """Ghi cách pipeline xử lý phản hồi của lượt gọi MLLM VỪA XONG (hiện trong báo cáo HTML).
+
+    Args:
+        trace: Bộ ghi vết (None = bỏ qua).
+        *lines: Các bước xử lý, mỗi bước một câu.
+        parsed: Dữ liệu pipeline lấy ra từ phản hồi.
+    """
+    if trace is None or not trace.data["mllm_calls"]:
+        return
+    call = trace.data["mllm_calls"][-1]
+    call.setdefault("processing", []).extend(lines)
+    if parsed is not None:
+        call["parsed"] = dict(parsed)
+
+
+def _response_notes(trace: TraceRecorder | None, response: str, max_tokens: int) -> list[str]:
+    """Các nhận xét về phản hồi thô của lượt vừa xong: chạm trần token, chặn lặp, giá trị %/° ghi trần.
+
+    Args:
+        trace: Bộ ghi vết.
+        response: Phản hồi thô.
+        max_tokens: Trần token của lượt gọi.
+
+    Returns:
+        Danh sách câu (rỗng nếu không có gì đáng nói).
+    """
+    lines: list[str] = []
+    usage = (trace.data["mllm_calls"][-1].get("usage") or {}) if trace is not None and trace.data["mllm_calls"] else {}
+    used = usage.get("completion_tokens")
+    if isinstance(used, int) and used >= max_tokens:
+        lines.append(f"Phản hồi chạm trần {max_tokens} token nên bị cắt.")
+    if usage.get("loop_blocks"):
+        lines.append(f"Model bị lặp: chặn lặp đã can thiệp {usage['loop_blocks']} lần trong lúc sinh.")
+    outside_strings = re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', response)
+    if quote_bare_units(outside_strings) != outside_strings:
+        lines.append("Có giá trị %/° ghi không ngoặc kép: tự thêm ngoặc kép trước khi đọc JSON.")
+    return lines
 
 
 def rule_classify_question(query: str) -> str:
@@ -178,13 +232,14 @@ class ChartOrchestrator:
         lang: str = "en",
         question_classifier: str = "llm",
         image_max_side: int | None = None,
-        metadata_max_tokens: int = 1024,
+        metadata_max_tokens: int = 768,
         split_classification: bool = False,
         classify_max_tokens: int = 96,
         disambiguate_area_stacked: bool = False,
         disambiguate_max_tokens: int = 96,
         repair_rounds: int = 0,
         repair_max_tokens: int = 512,
+        two_step_metadata: bool = False,
     ):
         """Khởi tạo orchestrator.
 
@@ -204,6 +259,8 @@ class ChartOrchestrator:
             disambiguate_max_tokens: Số token tối đa của lượt phân biệt.
             repair_rounds: Số vòng hỏi lại thông tin trục tối đa trong `repair_axes` (0 = tắt).
             repair_max_tokens: Số token tối đa của mỗi lượt hỏi lại.
+            two_step_metadata: True = hai lượt: đọc thông tin in trên ảnh, rồi phân loại (xem `_extract_two_step`).
+                `split_classification` bật thì chế độ đó được ưu tiên.
         """
         self.mllm = mllm
         self.lang = lang
@@ -217,6 +274,7 @@ class ChartOrchestrator:
         self.disambiguate_max_tokens = disambiguate_max_tokens
         self.repair_rounds = int(repair_rounds or 0)
         self.repair_max_tokens = repair_max_tokens
+        self.two_step_metadata = two_step_metadata
 
     def extract_metadata(self, chart_image: Image.Image, trace: TraceRecorder | None = None) -> dict[str, Any]:
         """Trích metadata biểu đồ (N.1.3).
@@ -236,26 +294,17 @@ class ChartOrchestrator:
             known, split_info = self._classify(img, trace)
             if known is not None:  # sửa nhãn TRƯỚC lượt 2 để prompt metadata nhận đúng loại
                 known["chart_type"], disamb = self._disambiguate_area_stacked(img, known["chart_type"], trace)
-        prompt_text = self.prompts.metadata_extraction
-        if known is not None:  # lượt 2: đã biết loại và ký hiệu số, không bắt model ghi lại
-            prompt_text = self.prompts.metadata_given_class(known["chart_type"], known["annotation_type"])
-        resp = traced_generate(
-            self.mllm,
-            [MultimodalMessage(role="user", text=prompt_text, images=[img])],
-            purpose="metadata",
-            trace=trace,
-            max_tokens=self.metadata_max_tokens,
-        )
-        parsed = parse_json_object(resp)
-        json_ok = parsed is not None  # ghi theo JSON gốc, không đổi sau khi vớt/gộp chart_type
-        if known is not None:  # hai giá trị của lượt 1 là nguồn chính; JSON lượt 2 chỉ bổ sung phần còn lại
-            parsed = {**(parsed or {}), **known}
-        # JSON hỏng (thường do bị cắt ở max_tokens): vớt chart_type/annotation_type đã viết xong ở đầu phản hồi,
-        # tránh vừa gọi lại tốn thời gian vừa để annotation_type rơi về mặc định "unannotated"
-        salvaged: dict[str, str] = {}
-        if not json_ok:
-            salvaged = salvage_json_string_fields(resp)
-            parsed = ({**salvaged, **known} if known is not None else dict(salvaged)) or None  # lượt 1 ưu tiên hơn
+        steps: dict[str, Any] = {}
+        if self.two_step_metadata and not self.split_classification:
+            parsed, json_ok, salvaged, steps = self._extract_two_step(img, trace)
+        else:
+            prompt_text = self.prompts.metadata_extraction
+            if known is not None:  # lượt 2: đã biết loại và ký hiệu số, không bắt model ghi lại
+                prompt_text = self.prompts.metadata_given_class(known["chart_type"], known["annotation_type"])
+            parsed, json_ok, salvaged = self._metadata_call(img, prompt_text, "metadata", tuple(METADATA_DEFAULTS), trace)
+            if known is not None:  # hai giá trị của lượt 1 là nguồn chính; JSON lượt 2 chỉ bổ sung phần còn lại
+                parsed = {**parsed, **known}
+                _note(trace, "chart_type và annotation_type lấy từ lượt phân loại ngắn, ghi đè JSON này.")
         # Vẫn thiếu chart_type: hỏi lại MỘT lần chỉ riêng chart_type rồi gộp vào thông tin đã có
         retry = None
         if not str((parsed or {}).get("chart_type") or "").strip():
@@ -268,11 +317,74 @@ class ChartOrchestrator:
                 parsed = {**(parsed or {}), "chart_type": fixed}
         metadata = normalize_metadata(parsed)
         if trace is not None:
-            extra = {"split": True, **split_info} if split_info is not None else {}
+            extra = {"split": True, **split_info} if split_info is not None else dict(steps)
             if disamb is not None:
                 extra["disambiguation"] = disamb
-            trace.stage("metadata", parse_ok=json_ok, salvaged=sorted(salvaged), chart_type_retry=retry, metadata=metadata, **extra)
+            trace.stage("metadata", parse_ok=json_ok, salvaged=salvaged, chart_type_retry=retry, merged=dict(parsed or {}),
+                        metadata=metadata, **extra)
         return metadata
+
+    def _metadata_call(
+        self, img: Image.Image, prompt: str, purpose: str, keys: tuple[str, ...], trace: TraceRecorder | None,
+        strict: bool = False,
+    ) -> tuple[dict[str, Any], bool, list[str]]:
+        """Một lượt trích metadata có ảnh.
+
+        Args:
+            img: Ảnh biểu đồ (đã thu nhỏ).
+            prompt: Prompt.
+            purpose: Tên lượt ghi vào trace.
+            keys: Khóa lượt này phải trả.
+            trace: Bộ ghi vết.
+            strict: True = chỉ giữ các khóa trong `keys` (chế độ hai lượt: lượt này không ghi đè khóa của lượt kia).
+
+        Returns:
+            (dữ liệu, JSON có nguyên vẹn không, danh sách khóa vớt được). JSON hỏng (thường do bị cắt ở max_tokens) thì
+            dữ liệu gồm các khóa đã viết xong.
+        """
+        resp = traced_generate(self.mllm, [MultimodalMessage(role="user", text=prompt, images=[img])],
+                               purpose=purpose, trace=trace, max_tokens=self.metadata_max_tokens)
+        lines = _response_notes(trace, resp, self.metadata_max_tokens)
+        parsed = parse_json_object(resp)
+        # JSON bị cắt vẫn có thể "phân tích được" nhờ một dict lồng bên trong (vd legend): phải có ít nhất một khóa cần
+        ok = parsed is not None and any(k in parsed for k in keys)
+        if ok:
+            data = parsed
+            lines.append("Đọc được JSON nguyên vẹn.")
+        else:
+            data = {k: v for k, v in salvage_json_object(resp).items() if k in keys}
+            lines.append(f"JSON hỏng hoặc bị cắt: giữ {len(data)} khóa đã viết xong ({', '.join(data) or 'không có'}), "
+                         "bỏ giá trị đang viết dở.")
+        ignored = [k for k in data if k not in keys]
+        if strict and ignored:
+            lines.append(f"Bỏ khóa không thuộc lượt này: {', '.join(ignored)}.")
+            data = {k: v for k, v in data.items() if k in keys}
+        missing = [k for k in keys if k not in data]
+        if missing:
+            lines.append(f"Không có khóa (sẽ dùng giá trị mặc định): {', '.join(missing)}.")
+        _note(trace, *lines, parsed=data)
+        return data, ok, [] if ok else sorted(data)
+
+    def _extract_two_step(
+        self, img: Image.Image, trace: TraceRecorder | None
+    ) -> tuple[dict[str, Any], bool, list[str], dict[str, Any]]:
+        """Hai lượt: đọc thông tin in trên ảnh, rồi phân loại (kèm kết quả lượt 1 nếu JSON lượt 1 nguyên vẹn).
+
+        Args:
+            img: Ảnh biểu đồ (đã thu nhỏ).
+            trace: Bộ ghi vết.
+
+        Returns:
+            (metadata thô đã gộp, cả hai JSON nguyên vẹn, khóa vớt được, thông tin ghi trace).
+        """
+        read, read_ok, read_salvaged = self._metadata_call(
+            img, self.prompts.metadata_read, "metadata_read", _READ_KEYS, trace, strict=True)
+        _note(trace, "Chèn dữ liệu này vào prompt lượt 2 (phân loại)." if read_ok else
+              "KHÔNG chèn vào prompt lượt 2 vì JSON không nguyên vẹn (các khóa giữ được vẫn vào metadata).")
+        prompt = self.prompts.metadata_type(read if read_ok else None)
+        kind, kind_ok, kind_salvaged = self._metadata_call(img, prompt, "metadata", _TYPE_KEYS, trace, strict=True)
+        info = {"two_step": True, "read_parse_ok": read_ok, "type_parse_ok": kind_ok}
+        return {**read, **kind}, read_ok and kind_ok, sorted({*read_salvaged, *kind_salvaged}), info
 
     def repair_axes(self, chart_image: Image.Image, metadata: dict[str, Any], trace: TraceRecorder | None = None) -> dict[str, Any]:
         """Hỏi lại MLLM thông tin trục khi metadata thiếu hoặc mâu thuẫn.
@@ -310,10 +422,23 @@ class ChartOrchestrator:
                 record["error"] = f"{type(exc).__name__}: {exc}"[:200]
                 break
             record["raw"] = resp[:600]
+            asked = ", ".join(f"{i['code']} ({i['axis']})" for i in issues)
+            lines = [f"Hỏi lại vì: {asked}.", *_response_notes(trace, resp, self.repair_max_tokens)]
             reply = parse_json_object(resp)
-            if reply is None:
+            if reply is None or not any(k in reply for k in _AXIS_KEYS):  # JSON bị cắt: giữ các khóa đã viết xong
+                reply = {k: v for k, v in salvage_json_object(resp).items() if k in _AXIS_KEYS}
+            if not reply:
+                _note(trace, *lines, "Không đọc được khóa trục nào: giữ metadata cũ.")
                 break
+            previous = current
             current, record["changed"], confirmed = merge_axis_repair(current, reply, issues, self.lang)
+            lines += [f"Nhận {k}: {previous.get(k)!r} -> {current[k]!r}." for k in record["changed"]]
+            rejected = [k for k, v in reply.items() if k in current and v not in ("", [], None) and k not in record["changed"]]
+            if rejected:
+                lines.append(f"Không dùng {', '.join(rejected)} (trục không có vấn đề, hoặc không tốt hơn bản cũ).")
+            if not record["changed"]:
+                lines.append("Không thay đổi gì trong metadata.")
+            _note(trace, *lines, parsed=reply)
             newly_confirmed = confirmed and not right_confirmed
             right_confirmed = right_confirmed or confirmed
             if not record["changed"] and not newly_confirmed:
@@ -354,7 +479,9 @@ class ChartOrchestrator:
         fields = {k: str(v).strip() for k, v in (obj or salvage_json_string_fields(resp)).items()
                   if k in ("chart_type", "annotation_type") and isinstance(v, str) and str(v).strip()}
         if "chart_type" in fields and "annotation_type" in fields:
+            _note(trace, "Lấy được cả chart_type và annotation_type: dùng cho lượt metadata.", parsed=fields)
             return fields, info
+        _note(trace, "Thiếu chart_type hoặc annotation_type: lùi về một lượt metadata đầy đủ.", parsed=fields)
         info["classify_fallback"] = True
         return None, info
 
@@ -394,7 +521,9 @@ class ChartOrchestrator:
                 picked = "area" if (cont or slant) else "bar_stacked"
         if picked in AREA_STACKED_LABELS and picked != current:
             info.update(to=picked, changed=True)
+            _note(trace, f"Đổi loại biểu đồ: {current} -> {picked}.", parsed=obj)
             return picked, info
+        _note(trace, f"Giữ nguyên loại biểu đồ: {current}.", parsed=obj)
         return chart_type, info
 
     def _ask_chart_type(self, img: Image.Image, trace: TraceRecorder | None) -> dict[str, Any]:
@@ -420,7 +549,9 @@ class ChartOrchestrator:
         if not value:  # model trả chữ thường thay vì JSON: lấy dòng đầu, bỏ dấu nháy/dấu chấm
             first = next((ln.strip() for ln in resp.splitlines() if ln.strip() and not ln.strip().startswith("```")), "")
             value = first.strip(" \t\"'`.") if len(first) <= 80 else ""
-        return {"chart_type": str(value or "").strip(), "error": None}
+        value = str(value or "").strip()
+        _note(trace, f"Lấy chart_type = {value!r} và gộp vào metadata." if value else "Không lấy được chart_type.")
+        return {"chart_type": value, "error": None}
 
     def classify_question(self, query: str, trace: TraceRecorder | None = None) -> str:
         """Phân loại câu hỏi numeric/qualitative.
@@ -452,6 +583,9 @@ class ChartOrchestrator:
                 qtype = "numeric"
             else:
                 method = "rule_fallback"
+        if self.question_classifier == "llm":
+            _note(trace, f"Đọc được question_type = {qtype}." if qtype else
+                  f"Không đọc được câu trả lời: dùng luật từ khóa -> {rule_classify_question(query)}.")
         if qtype is None:
             qtype = rule_classify_question(query)
         if trace is not None:

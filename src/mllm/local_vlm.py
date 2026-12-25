@@ -29,6 +29,7 @@ from typing import Any
 
 from PIL import Image
 
+from src.mllm.anti_loop import BreakRepetition
 from src.mllm.base import BaseMLLM, MultimodalMessage, apply_stop_sequences
 
 SINGLE_TURN_FAMILIES = ("llava_chartinstruct", "paligemma")
@@ -166,6 +167,7 @@ class LocalHFVLMClient(BaseMLLM):
         prompt_template: str | None = None,
         num_beams: int = 1,
         max_tiles: int = 6,
+        loop_repeats: int = 10,
     ):
         """Khởi tạo cấu hình (chưa nạp trọng số).
 
@@ -182,6 +184,8 @@ class LocalHFVLMClient(BaseMLLM):
             prompt_template: Mẫu prompt cho model 1 lượt (chứa "{question}").
             num_beams: Số beam (model chart-specific).
             max_tiles: Số ô tối đa khi tiling ảnh InternVL.
+            loop_repeats: Một đoạn lặp liên tiếp từ chừng này lần thì chặn lặp tiếp (src/mllm/anti_loop.py);
+                0 = tắt. Không áp dụng cho InternVL (sinh qua `model.chat`).
 
         Raises:
             ValueError: Họ model không được hỗ trợ.
@@ -198,6 +202,7 @@ class LocalHFVLMClient(BaseMLLM):
         self.prompt_template = prompt_template or "{question}"
         self.num_beams = num_beams
         self.max_tiles = max_tiles
+        self.loop_repeats = int(loop_repeats or 0)
         self._model: Any = None
         self._processor: Any = None
 
@@ -228,6 +233,7 @@ class LocalHFVLMClient(BaseMLLM):
             max_pixels=self.max_pixels,
             dtype=self.dtype_name,
             num_beams=self.num_beams,
+            loop_repeats=self.loop_repeats,
         )
         return info
 
@@ -354,6 +360,10 @@ class LocalHFVLMClient(BaseMLLM):
             kw.update(do_sample=False, num_beams=self.num_beams)
         if stop and tokenizer is not None:
             kw.update(stop_strings=[s for s in stop if s.strip()], tokenizer=tokenizer)
+        if self.loop_repeats:
+            from transformers import LogitsProcessorList
+
+            kw["logits_processor"] = LogitsProcessorList([BreakRepetition(self.loop_repeats)])
         return kw
 
     def generate(
@@ -436,6 +446,8 @@ class LocalHFVLMClient(BaseMLLM):
         trimmed = out[:, inputs.input_ids.shape[1]:]
         text = self._processor.batch_decode(trimmed, skip_special_tokens=True)[0]
         usage = {"prompt_tokens": int(inputs.input_ids.shape[1]), "completion_tokens": int(trimmed.shape[1]), "n_images": len(images)}
+        if "logits_processor" in kw:
+            usage["loop_blocks"] = kw["logits_processor"][0].blocked
         return text, usage
 
     def _internvl_pixels(self, images: list[Image.Image]) -> tuple[Any, list[int]]:

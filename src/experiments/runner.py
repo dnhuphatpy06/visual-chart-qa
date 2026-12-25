@@ -160,9 +160,13 @@ def prompts_used(exp: dict[str, Any], cfg: dict[str, Any], lang: str) -> dict[st
     if system == "react":
         return {"react_prompt_template": build_react_prompt("{query}", exp.get("toolset", "none"), lang)}
     agent = cfg.get("agent", {})
+    if agent.get("two_step_metadata") and not agent.get("split_classification"):
+        metadata_prompts = {"metadata_read_prompt": p.metadata_read, "metadata_type_prompt": p.metadata_type(None)}
+    else:
+        metadata_prompts = {"metadata_prompt": p.metadata_extraction}
     return {
         "system_prompt": p.system_prompt,
-        "metadata_prompt": p.metadata_extraction,
+        **metadata_prompts,
         "question_type_prompt": p.question_type,
         "direct_answer_prompt": p.baseline(agent.get("direct_answer_style", "cot")),
         "agent_user_prompt_example_bar": build_agent_user_prompt(

@@ -697,6 +697,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         MAX_P2 = 200                       # trần số câu hỏi P2, lấy NGẪU NHIÊN (SEED) trên toàn bộ manifest; gọi văn bản, nhanh
         WITH_VOCABULARY = True             # nối danh sách tên loại biểu đồ vào P1 (bổ sung của đồ án)
         QUESTION_CLASSIFIER = "llm"        # "llm" | "rule" (P2)
+        TWO_STEP_METADATA = True           # True = lượt 1 đọc tiêu đề/chú giải/trục, lượt 2 phân loại (METADATA_PROMPT_OVERRIDE thì tắt)
         SPLIT_CLASSIFICATION = False       # True = tách lời gọi: lượt ngắn (chart_type + annotation_type) rồi lượt metadata
         DISAMBIGUATE_AREA_STACKED = False  # True = khi ra area/bar_stacked, gọi thêm một lượt ngắn chỉ chọn giữa hai nhãn (tạm tắt)
         REPAIR_ROUNDS = 1                  # số vòng hỏi lại trục (mục 7b); 0 = tắt. Hỏi lại MỌI ảnh mà luật thấy trục có vấn đề
@@ -740,15 +741,18 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         def sample_lang(s):
             return s.lang if LANG == "auto" else LANG
 
+        two_step = TWO_STEP_METADATA and not (METADATA_PROMPT_OVERRIDE or SPLIT_CLASSIFICATION)
+
         def get_orch(lang):
             # Orchestrator theo ngôn ngữ, có áp dụng các prompt ghi đè
             if lang not in _orch:
                 o = ChartOrchestrator(mllm, lang=lang, question_classifier=QUESTION_CLASSIFIER,
                                       image_max_side=cfg["agent"].get("tool_image_max_side"),
                                       split_classification=SPLIT_CLASSIFICATION,
+                                      two_step_metadata=two_step,
                                       disambiguate_area_stacked=DISAMBIGUATE_AREA_STACKED,
                                       repair_rounds=REPAIR_ROUNDS,
-                                      metadata_max_tokens=cfg["agent"].get("metadata_max_tokens", 1024),
+                                      metadata_max_tokens=cfg["agent"].get("metadata_max_tokens", 768),
                                       repair_max_tokens=cfg["agent"].get("repair_max_tokens", 512))
                 base = get_prompts(lang)
                 meta_prompt = METADATA_PROMPT_OVERRIDE or build_metadata_prompt(lang, with_vocabulary=WITH_VOCABULARY)
@@ -765,7 +769,11 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         for lg in sorted({sample_lang(s) for s in samples}):
             o = get_orch(lg)
             print("#" * 90, f"\\n# lang={lg}\\n" + "#" * 90)
-            print("===== P1 metadata =====\\n" + o.prompts.metadata_extraction)
+            if two_step:
+                print("===== P1 lượt 1: đọc thông tin =====\\n" + o.prompts.metadata_read)
+                print("\\n===== P1 lượt 2: phân loại (chưa kèm kết quả lượt 1) =====\\n" + o.prompts.metadata_type(None))
+            else:
+                print("===== P1 metadata =====\\n" + o.prompts.metadata_extraction)
             if SPLIT_CLASSIFICATION:
                 print("\\n===== P1a classify (lượt ngắn) =====\\n" + o.prompts.classify)
             if DISAMBIGUATE_AREA_STACKED:
