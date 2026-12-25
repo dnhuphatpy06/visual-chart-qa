@@ -15,6 +15,8 @@
   lượt phân loại chính trả một trong hai nhãn này.
 - `build_axis_repair_prompt`: lượt hỏi lại riêng thông tin trục khi metadata thiếu/mâu thuẫn (opt-in,
   `agent.metadata_repair_rounds`, luật ở src/agent/metadata_check.py).
+- `render_evidence_examples(lang)`: few-shot cho `chart_type_evidence`, chỉ nối khi `with_vocabulary=True` và cờ
+  `USE_EVIDENCE_EXAMPLES` bật (mặc định TẮT).
 - `METADATA_DEFAULTS`: giá trị mặc định khi model bỏ sót khóa.
 
 Usage:
@@ -33,7 +35,7 @@ METADATA_EXTRACTION_PROMPT_EN = """Instruction:
 You are a vision-language model tasked with analyzing a data visualization chart image.
 Extract and return the following information as a JSON dictionary using the exact keys specified below.
 
-- "chart_type_evidence": One short sentence (at most 30 words) naming the visual cues that determine the chart type. Write it before choosing "chart_type".
+- "chart_type_evidence": One sentence (at most 40 words) explaining the chart type through the defining features of that type as SEEN in this image (shape of the data marks, axes, how they are arranged); for easily confused types, also say which feature rules the other one out. Do not just restate the type name, title or topic. Write it before choosing "chart_type".
 - "chart_type": e.g., pie chart, multi-ring pie chart, bar chart, line chart, box plot, etc.
 - "title": Exact chart title as shown.
 - "legend": List or dictionary of all legend entries.
@@ -64,7 +66,7 @@ METADATA_EXTRACTION_PROMPT_VI = """Hướng dẫn:
 Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ phân tích ảnh biểu đồ dữ liệu.
 Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đối tượng JSON với đúng các khóa dưới đây.
 
-- "chart_type_evidence": MỘT câu ngắn (tối đa 30 từ) nêu dấu hiệu nhìn thấy trên ảnh dùng để xác định loại biểu đồ. Ghi trước khi chọn "chart_type".
+- "chart_type_evidence": MỘT câu (tối đa 40 từ) giải thích loại biểu đồ bằng đặc điểm của chính loại đó NHÌN THẤY trên ảnh này (hình dạng phần tử dữ liệu, hệ trục, cách sắp xếp). Không chỉ lặp lại tên loại, tiêu đề hay chủ đề.
 - "chart_type": loại biểu đồ, vd biểu đồ tròn, biểu đồ tròn nhiều vòng, biểu đồ cột, biểu đồ đường, biểu đồ hộp...
 - "title": tiêu đề chính xác như hiển thị (giữ nguyên ngôn ngữ trên ảnh).
 - "legend": danh sách hoặc dict mọi mục chú giải (giữ nguyên chữ trên ảnh).
@@ -194,6 +196,77 @@ def render_chart_type_guide_vi() -> str:
     return "\n".join(lines)
 
 
+# Few-shot cho "chart_type_evidence": mỗi ví dụ giải thích bằng đặc điểm của đúng loại đó (chỉ có chữ, không kèm ảnh).
+# Ưu tiên nêu đặc điểm loại trừ cho các cặp hay nhầm: area/bar_stacked, rose/radar, bubble/scatter, heatmap/treemap/cột.
+# Cờ bật/tắt few-shot trong prompt metadata (tạm TẮT)
+USE_EVIDENCE_EXAMPLES = False
+
+EVIDENCE_EXAMPLES_VI: tuple[tuple[str, str], ...] = (
+    ("treemap", "Các hình chữ nhật to nhỏ khác nhau ghép sát nhau lát kín khung, không mọc từ đường đáy chung và không có trục giá trị."),
+    ("radar", "Nhiều trục tỏa từ một tâm, các điểm trên trục được nối thành đa giác khép kín; không có múi quạt riêng."),
+    ("rose", "Các múi quạt riêng có góc bằng nhau nhưng bán kính khác nhau, cạnh ngoài là cung tròn; không có đường nối các giá trị."),
+    ("pie", "Hình tròn chia miếng theo góc, mọi miếng cùng bán kính nên viền ngoài là một vòng tròn đều."),
+    ("funnel", "Các khối ngang căn giữa, xếp dọc và thu hẹp dần xuống dưới; không có trục giá trị."),
+    ("combination", "Có trục tung ở cả bên trái và bên phải, mỗi bên một dãy số, các chuỗi cột và đường dùng chung trục hoành."),
+    ("heatmap", "Lưới ô bằng nhau phủ kín theo hàng và cột, giá trị thể hiện bằng màu đậm nhạt; không ô nào cao hay dài hơn ô khác."),
+    ("box", "Mỗi nhóm có một hộp với vạch trung vị và hai râu, hộp lơ lửng chứ không mọc từ trục hoành."),
+    ("candlestick", "Theo trục thời gian, mỗi mốc có một thân nến và bấc hoặc vạch mở, đóng; không có vạch trung vị như biểu đồ hộp."),
+    ("area", "Các lớp màu chồng nhau liền mạch suốt trục hoành, không có khe trắng, ranh giới là đường gấp khúc xiên nối các mốc."),
+    ("line", "Chỉ có các đường gấp khúc nối điểm theo trục hoành, vùng dưới đường không được tô màu."),
+    ("bubble", "Các hình tròn rời trên hai trục số có kích thước KHÁC nhau rõ rệt, kích thước mã hóa thêm một đại lượng."),
+    ("scatter", "Các điểm rời CÙNG kích thước đặt trên hai trục số, không nối thành đường."),
+    ("bar_stacked", "Các cột tách nhau bằng khe trắng, mỗi cột gồm nhiều đoạn màu nối tiếp, ranh giới đoạn nằm ngang."),
+    ("bar_horizontal", "Các thanh nằm ngang xuất phát từ trục tung, hạng mục ghi ở trục tung, giá trị đọc theo trục hoành."),
+    ("bar_vertical", "Các cột mọc từ trục hoành, nhiều màu đứng cạnh nhau chứ không nối tiếp trong cùng một cột."),
+)
+
+EVIDENCE_EXAMPLES_EN: tuple[tuple[str, str], ...] = (
+    ("treemap", "Rectangles of different sizes are packed edge to edge and fill the frame, with no common baseline and no value axis."),
+    ("radar (spider) chart", "Several spokes leave one center and the points on them are joined into closed polygons; there are no separate wedges."),
+    ("rose (Nightingale) chart", "Separate wedges share the same angle but have different radii and arc-shaped outer edges; no line joins the values."),
+    ("pie chart", "A full circle is cut into sectors by angle, all with the same radius, so the outline is one even circle."),
+    ("donut / ring chart", "Sectors are divided by angle around an empty hole in the center, forming one or more rings."),
+    ("funnel chart", "Centered horizontal blocks are stacked vertically and narrow downwards; there is no value axis."),
+    ("combination / multi-axes chart", "There are numeric axes on both left and right, and bar and line series share the horizontal axis."),
+    ("heatmap", "Equal cells fill a row by column grid and color shade gives the value; no cell is taller or longer than another."),
+    ("box plot", "Each group has a box with a median line and two whiskers, floating above the axis rather than rising from it."),
+    ("candlestick chart", "Along a time axis each date has a body with wicks or open/close ticks; there is no median line as in a box plot."),
+    ("area chart", "Colored layers run continuously across the horizontal axis with no white gaps, and their boundaries are slanted lines between ticks."),
+    ("line chart", "Only polylines join the points along the horizontal axis; the region under them is not filled."),
+    ("bubble chart", "Separate circles on two numeric axes have clearly DIFFERENT sizes, so size encodes an extra variable."),
+    ("scatter plot", "Separate markers of the SAME size are placed on two numeric axes and are not joined."),
+    ("stacked bar chart", "Bars are separated by white gaps and each bar is made of colored segments end to end with flat boundaries."),
+    ("horizontal bar chart", "Bars run sideways from the vertical axis, categories are on that axis and values are read on the horizontal one."),
+    ("vertical bar chart", "Bars rise from the horizontal axis and different colors stand side by side instead of on top of each other."),
+    ("histogram", "Adjacent bars touch each other over consecutive numeric intervals and bar height is a frequency."),
+)
+
+_FEW_SHOT_HEAD_VI = (
+    'Ví dụ cách viết "chart_type_evidence" đi cùng "chart_type". Đây là các ảnh KHÁC: chỉ học cách giải thích, '
+    "không chép câu; chỉ nêu điều thật sự thấy trên ảnh này."
+)
+_FEW_SHOT_HEAD_EN = (
+    'Examples of "chart_type_evidence" with its "chart_type". They describe OTHER images: learn how to explain, '
+    "do not copy the sentences; only state what you really see in this image."
+)
+
+
+def render_evidence_examples(lang: str = "en") -> str:
+    """Khối few-shot cho `chart_type_evidence`.
+
+    Args:
+        lang: "en" | "vi".
+
+    Returns:
+        Chuỗi nhiều dòng, mỗi ví dụ là một đoạn JSON hai khóa.
+    """
+    vi = lang == "vi"
+    lines = [_FEW_SHOT_HEAD_VI if vi else _FEW_SHOT_HEAD_EN]
+    lines += [f'{{"chart_type_evidence": "{evidence}", "chart_type": "{label}"}}'
+              for label, evidence in (EVIDENCE_EXAMPLES_VI if vi else EVIDENCE_EXAMPLES_EN)]
+    return "\n".join(lines)
+
+
 # Hai dòng của prompt gốc (paper) được thay khi dùng bản có nhãn: nhãn loại biểu đồ và legend gọn hơn
 _VI_CHART_TYPE_LINE_OLD = '- "chart_type": loại biểu đồ, vd biểu đồ tròn, biểu đồ tròn nhiều vòng, biểu đồ cột, biểu đồ đường, biểu đồ hộp...'
 _VI_CHART_TYPE_LINE_NEW = '- "chart_type": loại biểu đồ, chỉ ghi MỘT nhãn trong danh sách "Các loại biểu đồ" ở cuối (vd "bar_vertical", "area").'
@@ -254,7 +327,8 @@ def build_metadata_prompt(lang: str = "en", with_vocabulary: bool = True) -> str
 
     Args:
         lang: "en" | "vi".
-        with_vocabulary: Nối thêm danh sách tên loại biểu đồ chuẩn (bổ sung của đồ án).
+        with_vocabulary: Nối thêm danh sách tên loại biểu đồ chuẩn (bổ sung của đồ án); few-shot cho evidence chỉ được nối
+            khi thêm cờ `USE_EVIDENCE_EXAMPLES` bật.
 
     Returns:
         Prompt hoàn chỉnh.
@@ -266,9 +340,14 @@ def build_metadata_prompt(lang: str = "en", with_vocabulary: bool = True) -> str
         head = base.replace(_VI_CHART_TYPE_LINE_OLD, _VI_CHART_TYPE_LINE_NEW).replace(_VI_LEGEND_LINE_OLD, _VI_LEGEND_LINE_NEW)
         head = head.replace(_VI_DESC_LINE_OLD, _VI_DESC_LINE_NEW).replace(_VI_ANNOT_OLD, ANNOTATION_RULE_VI)
         head = head.rsplit(_VI_TAIL, 1)[0].rstrip()
-        return head + "\n\n" + render_chart_type_guide_vi() + "\n" + _VI_TAIL + "\n"
+        blocks = [head, render_chart_type_guide_vi()]
+        if USE_EVIDENCE_EXAMPLES:
+            blocks.append(render_evidence_examples("vi"))
+        return "\n\n".join(blocks) + "\n" + _VI_TAIL + "\n"
     hint = _VOCAB_HINT_EN.format(vocab=chart_type_vocabulary(lang))
-    return base.rstrip() + "\n" + hint + "\n"
+    head, tail = base.rstrip().rsplit("\n", 1)  # tail = "Only output the JSON object."
+    examples = [render_evidence_examples("en")] if USE_EVIDENCE_EXAMPLES else []
+    return "\n".join([head, hint, *examples, tail]) + "\n"
 
 
 def build_chart_type_prompt(lang: str = "en", with_vocabulary: bool = True) -> str:
