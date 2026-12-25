@@ -12,6 +12,9 @@ Luật (theo `chart_type_canonical`):
   combination được phép chỉ có một trục tung, nhưng đã ghi tên trục phải thì phải có mốc số.
 - Biểu đồ không có hệ trục x/y (tròn, radar, treemap, phễu, heatmap...) không kiểm tra.
 
+`is_misread_combination` (đang tắt bằng `orchestrator.USE_POSTPROCESS_RULES`, không gọi model): model đọc ra trục phải nhưng vẫn ghi loại cột thì đổi thành
+combination. Chỉ áp cho loại CỘT: với đường/miền, model hay chép nhãn số liệu thành "trục phải" nên dễ đổi nhầm.
+
 Xét lại loại biểu đồ: cột/đường/miền mà có trục tung phải thì rất có thể là combination bị đọc nhầm, nên lượt hỏi lại
 hỏi thêm `has_bars`, `has_lines`. Đổi thành combination khi có cả cột lẫn đường/điểm, hoặc hai trục tung khác thang;
 đổi cột thành line khi chỉ có đường và không có trục phải. Thiếu câu trả lời thì giữ nguyên loại.
@@ -39,6 +42,8 @@ _BAR_TYPES = {"bar_vertical", "bar_horizontal", "bar_stacked", "bar_percent_stac
 _TYPE_CHECK_TYPES = _BAR_TYPES | {"line", "area"}
 _UNKNOWN_ORIENTATION = {"bar_stacked", "bar_percent_stacked", "box"}
 _HORIZONTAL_HINT = re.compile(r"horizontal|ngang|box_h", re.IGNORECASE)
+# Chú giải ghi rõ chuỗi thuộc trục nào: "(RHS)", "LHS", "(Trái)", "(Phải)", "trục phải"
+_AXIS_SIDE = re.compile(r"\b(?:rhs|lhs)\b|\(\s*(?:trái|phải)\s*\)|\btrục\s+(?:trái|phải)\b", re.IGNORECASE)
 
 _TICKS_KEY = {"x": "x_axis_tickers", "y": "y_axis_tickers", "right_y": "right_y_axis_tickers"}
 _LABEL_KEY = {"x": "x_axis_label", "y": "y_axis_label", "right_y": "right_y_axis_label"}
@@ -116,6 +121,39 @@ def find_axis_issues(metadata: dict[str, Any], lang: str = "en", right_confirmed
     return issues
 
 
+def is_misread_combination(metadata: dict[str, Any], lang: str = "en") -> bool:
+    """True nếu biểu đồ được ghi là cột nhưng thông tin đã đọc cho thấy có hai trục tung.
+
+    Điều kiện: loại cột; trục phải có ít nhất 3 mốc số CÁCH ĐỀU (loại danh sách nhãn số liệu bị chép nhầm); và
+    (chú giải ghi chuỗi thuộc trục trái/phải) hoặc (trục trái cũng là thang số nhưng khác khoảng giá trị). Hai trục
+    cùng khoảng giá trị là trục lặp lại, giữ nguyên loại.
+
+    Args:
+        metadata: Metadata đã chuẩn hóa.
+        lang: Ngôn ngữ dữ liệu (cách đọc số trên mốc).
+
+    Returns:
+        bool.
+    """
+    if metadata.get("chart_type_canonical") not in _BAR_TYPES:
+        return False
+    hint = "vi" if lang == "vi" else None
+    right_ticks = metadata.get("right_y_axis_tickers")
+    if _quality(right_ticks, lang) < 2 or len(right_ticks) < 3:
+        return False
+    right = [parse_tick_value(t, hint) for t in right_ticks]
+    steps = [b - a for a, b in zip(right, right[1:])]
+    if max(steps) - min(steps) > 0.05 * abs(sum(steps) / len(steps)):
+        return False
+    if any(_AXIS_SIDE.search(str(name)) for name in metadata.get("legend") or []):
+        return True
+    left_ticks = metadata.get("y_axis_tickers")
+    if _quality(left_ticks, lang) < 2:
+        return False
+    left = [parse_tick_value(t, hint) for t in left_ticks]
+    return (min(left), max(left)) != (min(right), max(right))
+
+
 def needs_type_check(metadata: dict[str, Any], issues: list[dict[str, str]]) -> bool:
     """True nếu lượt hỏi lại phải xét lại cả loại biểu đồ (cột/đường/miền có trục tung phải).
 
@@ -158,12 +196,12 @@ def _rechecked_type(before: dict[str, Any], after: dict[str, Any], reply: dict[s
             values = [parse_tick_value(t, "vi" if lang == "vi" else None) for t in after[key]]
             scales.append((min(values), max(values)))
         return "combination" if scales[0] != scales[1] else None
-    if before.get("chart_type_canonical") in _BAR_TYPES and _says_no(bars) and _says_yes(lines) and _says_no(right):
+    if before.get("chart_type_canonical") in _BAR_TYPES and says_no(bars) and _says_yes(lines) and says_no(right):
         return "line"
     return None
 
 
-def _says_no(value: Any) -> bool:
+def says_no(value: Any) -> bool:
     """True nếu model trả lời rõ là không có (false / "false" / "không")."""
     return value is False or str(value).strip().lower() in ("false", "no", "không")
 
@@ -199,7 +237,7 @@ def merge_axis_repair(
     right_confirmed = False
     if "right_y" in bad_axes:
         flag = reply.get("has_right_y_axis")
-        if _says_no(flag):
+        if says_no(flag):
             put("right_y_axis_tickers", [])
             put("right_y_axis_label", "")
             bad_axes.discard("right_y")
@@ -228,4 +266,4 @@ def merge_axis_repair(
     return merged, changed, right_confirmed
 
 
-__all__ = ["find_axis_issues", "merge_axis_repair", "needs_type_check"]
+__all__ = ["find_axis_issues", "is_misread_combination", "merge_axis_repair", "needs_type_check"]

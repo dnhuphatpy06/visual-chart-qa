@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -640,6 +641,52 @@ def test_two_step_config_and_default_yaml() -> None:
     assert agent["two_step_metadata"] is True and agent["metadata_max_tokens"] == 768
     orch = ChartAgent(ScriptedMLLM([]), config=ChartAgentConfig.from_dict(agent)).orchestrator
     assert orch.two_step_metadata is True and orch.metadata_max_tokens == 768
+
+
+def test_dual_axis_bar_becomes_combination() -> None:
+    from src.agent.metadata_check import is_misread_combination
+    from src.agent import orchestrator
+    from src.agent.orchestrator import ChartOrchestrator
+    from src.agent.trace import TraceRecorder
+
+    def meta(kind: str, left: list[str], right: list[str], legend: list[str] | None = None) -> dict:
+        return {"chart_type_canonical": kind, "y_axis_tickers": left, "right_y_axis_tickers": right,
+                "legend": legend or []}
+
+    left, right = ["0", "2", "4"], ["-10%", "10%", "30%"]
+    assert is_misread_combination(meta("bar_vertical", left, right), "vi")
+    assert is_misread_combination(meta("bar_vertical", [], right, ["2025", "% KH (RHS)"]), "vi")
+    assert not is_misread_combination(meta("bar_vertical", [], right, ["2025"]), "vi")  # chỉ có một trục
+    assert not is_misread_combination(meta("bar_vertical", left, left), "vi")  # trục phải lặp lại trục trái
+    assert not is_misread_combination(meta("line", left, right), "vi")
+    assert not is_misread_combination(meta("bar_vertical", left, ["11", "23", "61"]), "vi")  # nhãn số liệu, không phải mốc
+
+    reply = json.dumps({"chart_type": "bar_vertical", "y_axis_tickers": left, "right_y_axis_tickers": right})
+    trace = TraceRecorder("s", "t", "q")
+    off = ChartOrchestrator(ScriptedMLLM([reply]), lang="vi").extract_metadata(Image.new("RGB", (64, 64)))
+    assert off["chart_type_canonical"] == "bar_vertical"  # mặc định tắt: giữ quyết định của model
+    with mock.patch.object(orchestrator, "USE_POSTPROCESS_RULES", True):
+        result = ChartOrchestrator(ScriptedMLLM([reply]), lang="vi").extract_metadata(Image.new("RGB", (64, 64)), trace)
+    assert result["chart_type_canonical"] == "combination" and result["chart_family"] == "combination"
+    stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
+    assert stage["type_rule"] == {"before": "bar_vertical", "after": "combination"}
+
+
+def test_two_step_drops_right_axis_when_model_says_none() -> None:
+    from src.agent import orchestrator
+    from src.agent.orchestrator import ChartOrchestrator
+    from src.prompts.prompt_sets import get_prompts
+
+    for lang in ("vi", "en"):
+        assert "has_right_y_axis" in get_prompts(lang).metadata_read
+    read = json.dumps({"title": "t", "has_right_y_axis": False, "right_y_axis_tickers": ["7", "4"],
+                       "right_y_axis_label": "x"})
+    for enabled, ticks in ((False, ["7", "4"]), (True, [])):
+        mllm = ScriptedMLLM([read, json.dumps({"chart_type": "line"})])
+        with mock.patch.object(orchestrator, "USE_POSTPROCESS_RULES", enabled):
+            meta = ChartOrchestrator(mllm, lang="vi", two_step_metadata=True).extract_metadata(Image.new("RGB", (64, 64)))
+        assert meta["right_y_axis_tickers"] == ticks
+        assert "has_right_y_axis" not in meta
 
 
 def test_break_repetition() -> None:

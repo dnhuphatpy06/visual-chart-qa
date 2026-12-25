@@ -37,7 +37,8 @@ from typing import Any
 from PIL import Image
 
 from src.agent.llm_utils import resize_for_mllm, traced_generate
-from src.agent.metadata_check import find_axis_issues, merge_axis_repair, needs_type_check
+from src.agent.metadata_check import (find_axis_issues, is_misread_combination, merge_axis_repair,
+                                      needs_type_check, says_no)
 from src.agent.trace import TraceRecorder
 from src.mllm.base import BaseMLLM, MultimodalMessage
 from src.prompts import get_prompts
@@ -60,6 +61,10 @@ _TYPE_KEYS = ("chart_type_evidence", "chart_type", "annotation_type", "visual_de
 _READ_KEYS = tuple(k for k in METADATA_DEFAULTS if k not in _TYPE_KEYS)
 _AXIS_KEYS = ("x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "x_axis_label", "y_axis_label",
               "right_y_axis_label", "has_right_y_axis", "has_bars", "has_lines", "bar_series", "line_series")
+
+# Luật ghi đè kết quả model sau khi đọc metadata (đang TẮT: mọi quyết định lấy từ câu trả lời của model):
+# xóa trục phải khi has_right_y_axis = false; đổi loại cột thành combination khi đọc được hai trục tung.
+USE_POSTPROCESS_RULES = False
 
 # Luật phân loại câu hỏi (EN + VI). Qualitative: hỏi tên/đối tượng/màu/xu hướng; numeric: hỏi số lượng/giá
 # trị.
@@ -316,8 +321,17 @@ class ChartOrchestrator:
             if disamb is not None and disamb["changed"]:
                 parsed = {**(parsed or {}), "chart_type": fixed}
         metadata = normalize_metadata(parsed)
+        type_rule: dict[str, str] | None = None
+        if USE_POSTPROCESS_RULES and is_misread_combination(metadata, self.lang):  # hai trục tung mà vẫn ghi loại cột
+            type_rule = {"before": metadata["chart_type_canonical"], "after": "combination"}
+            metadata.update(chart_type="combination", chart_type_canonical="combination",
+                            chart_family=chart_family("combination"))
+            _note(trace, f"Đổi chart_type {type_rule['before']} -> combination: đã đọc được trục tung phải "
+                         "(thang số riêng hoặc chú giải ghi trục trái/phải).")
         if trace is not None:
             extra = {"split": True, **split_info} if split_info is not None else dict(steps)
+            if type_rule is not None:
+                extra["type_rule"] = type_rule
             if disamb is not None:
                 extra["disambiguation"] = disamb
             trace.stage("metadata", parse_ok=json_ok, salvaged=salvaged, chart_type_retry=retry, merged=dict(parsed or {}),
@@ -378,7 +392,13 @@ class ChartOrchestrator:
             (metadata thô đã gộp, cả hai JSON nguyên vẹn, khóa vớt được, thông tin ghi trace).
         """
         read, read_ok, read_salvaged = self._metadata_call(
-            img, self.prompts.metadata_read, "metadata_read", _READ_KEYS, trace, strict=True)
+            img, self.prompts.metadata_read, "metadata_read", _READ_KEYS + ("has_right_y_axis",), trace, strict=True)
+        read = dict(read)
+        if says_no(read.pop("has_right_y_axis", None)) and USE_POSTPROCESS_RULES:
+            dropped = [k for k in ("right_y_axis_tickers", "right_y_axis_label") if read.get(k)]
+            if dropped:
+                read.update({k: [] if k == "right_y_axis_tickers" else "" for k in dropped})
+                _note(trace, f"has_right_y_axis = false: xóa {', '.join(dropped)} model vẫn ghi.")
         _note(trace, "Chèn dữ liệu này vào prompt lượt 2 (phân loại)." if read_ok else
               "KHÔNG chèn vào prompt lượt 2 vì JSON không nguyên vẹn (các khóa giữ được vẫn vào metadata).")
         prompt = self.prompts.metadata_type(read if read_ok else None)

@@ -700,7 +700,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         TWO_STEP_METADATA = True           # True = lượt 1 đọc tiêu đề/chú giải/trục, lượt 2 phân loại (METADATA_PROMPT_OVERRIDE thì tắt)
         SPLIT_CLASSIFICATION = False       # True = tách lời gọi: lượt ngắn (chart_type + annotation_type) rồi lượt metadata
         DISAMBIGUATE_AREA_STACKED = False  # True = khi ra area/bar_stacked, gọi thêm một lượt ngắn chỉ chọn giữa hai nhãn (tạm tắt)
-        REPAIR_ROUNDS = 1                  # số vòng hỏi lại trục (mục 7b); 0 = tắt. Hỏi lại MỌI ảnh mà luật thấy trục có vấn đề
+        REPAIR_ROUNDS = 0                  # số vòng hỏi lại trục (mục 7b); 0 = tắt (luật không sửa kết quả model)
         METADATA_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P1 để thử nghiệm (None = dùng prompt trong repo)
         QUESTION_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P2, phải chứa {query}
         # Chạy lại CHỈ các ảnh P1 còn sai loại biểu đồ sau lần retest trước, để thử prompt hiện tại.

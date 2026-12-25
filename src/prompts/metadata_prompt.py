@@ -34,6 +34,16 @@ from typing import Any
 
 from src.prompts.chart_types import chart_type_vocabulary
 
+# Model hay ghi nhãn số liệu sát mép phải (hoặc mốc trục trái/hoành) thành trục tung phải, nên tả rõ khi nào KHÔNG phải trục
+RIGHT_AXIS_RULES_VI = """- Trục tung PHẢI (nhiều biểu đồ KHÔNG có): chỉ coi là có khi ở bên phải, NGOÀI vùng vẽ, có một CỘT mốc số thẳng hàng dọc, cách đều nhau và không gắn với điểm, đường hay cột dữ liệu nào. Khi có thì đọc từ DƯỚI lên TRÊN, không trộn với trục trái.
+- KHÔNG phải trục phải: số nằm cạnh điểm cuối của đường hoặc cạnh cột cuối cùng (thường cùng màu với chuỗi hoặc có đường nối tới điểm), số nằm trong vùng vẽ, các số cách nhau không đều. Đó là nhãn số liệu.
+- Không chép lại mốc trục trái, không lấy mốc trục hoành, không tự nghĩ ra dãy số. Không có trục phải thì "right_y_axis_tickers": [] và "right_y_axis_label": "".
+"""
+RIGHT_AXIS_RULES_EN = """- Right vertical axis (many charts have NONE): it exists only when, on the right side and OUTSIDE the plot area, there is a vertically aligned COLUMN of evenly spaced numeric ticks that is not attached to any point, line or bar. If it exists, read it bottom to top and do not mix it with the left axis.
+- NOT a right axis: numbers next to the last point of a line or next to the last bar (often in the series color or joined by a leader line), numbers inside the plot area, unevenly spaced numbers. Those are data labels.
+- Do not copy the left axis ticks, do not use the horizontal axis ticks, do not invent a sequence. Without a right axis use "right_y_axis_tickers": [] and "right_y_axis_label": "".
+"""
+
 METADATA_EXTRACTION_PROMPT_EN = """Instruction:
 You are a vision-language model tasked with analyzing a data visualization chart image.
 Extract and return the following information as a JSON dictionary using the exact keys specified below.
@@ -50,14 +60,13 @@ Extract and return the following information as a JSON dictionary using the exac
   - "annotated" - if numeric values are written directly in the chart.
   - "unannotated" - if such values are not shown in the chart.
 - "visual_description": Concise summary of the chart's visual structure.
-Only output the JSON object.
+""" + RIGHT_AXIS_RULES_EN + """Only output the JSON object.
 """
 
 # Cách đọc trục: mốc trục số phải tăng/giảm dần và đúng như in trên ảnh thì tool mới nội suy được giá trị
 AXIS_READING_VI = """Cách đọc các trục:
 - Trục tung TRÁI: đọc dãy chữ ở mép trái vùng vẽ, theo thứ tự từ DƯỚI lên TRÊN. Các mốc của trục tung thường nằm thẳng trên MỘT CỘT và cách đều nhau.
-- Trục tung PHẢI: kiểm tra mép phải; nếu có dãy số riêng thì đọc từ DƯỚI lên TRÊN, không trộn với trục trái. Các mốc của trục này cũng thường nằm thẳng trên MỘT CỘT và cách đều nhau.
-- Trục hoành: đọc dãy chữ ở mép dưới, theo thứ tự từ TRÁI sang PHẢI. Các mốc của trục hoành thường nằm thẳng trên MỘT HÀNG và cách đều nhau.
+""" + RIGHT_AXIS_RULES_VI + """- Trục hoành: đọc dãy chữ ở mép dưới, theo thứ tự từ TRÁI sang PHẢI. Các mốc của trục hoành thường nằm thẳng trên MỘT HÀNG và cách đều nhau.
 - Thanh ngang thì ngược lại: tên hạng mục nằm ở trục tung, dãy số giá trị nằm ở trục hoành.
 - Chép mỗi mốc ĐÚNG như in trên ảnh, giữ nguyên dấu chấm, dấu phẩy, dấu âm và %. Không tự thêm, bỏ hay suy ra mốc.
 - Mốc trục là chữ nằm NGOÀI vùng vẽ, thẳng hàng dọc theo trục. Số in cạnh cột, điểm hay miếng là số liệu, KHÔNG phải mốc.
@@ -84,7 +93,7 @@ Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đố
 - "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
 - "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
-- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Nhìn cả mép PHẢI: nếu ở đó có dãy số thì ghi vào "right_y_axis_tickers", không gộp vào "y_axis_tickers".
+- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Chỉ ghi "right_y_axis_tickers" khi thật sự có trục tung phải (xem mục đọc trục bên dưới).
 - "annotation_type": "annotated" hoặc "unannotated".
   - "annotated": giá trị số được in trực tiếp trên biểu đồ.
   - "unannotated": không in giá trị số.
@@ -415,7 +424,7 @@ Hãy trích xuất các thông tin còn lại dưới dạng MỘT đối tượ
 - "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
 - "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
-- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Nhìn cả mép PHẢI: nếu ở đó có dãy số thì ghi vào "right_y_axis_tickers", không gộp vào "y_axis_tickers".
+- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Chỉ ghi "right_y_axis_tickers" khi thật sự có trục tung phải (xem mục đọc trục bên dưới).
 - "visual_description": MỘT câu ngắn (tối đa 30 từ) tóm tắt cấu trúc trực quan của biểu đồ.
 
 """ + AXIS_READING_VI + """
@@ -434,7 +443,7 @@ Extract and return the remaining information as a JSON dictionary using exactly 
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": Axis labels (strings). May be empty.
 - "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": Tick values (List, at most 20 each). May be empty.
 - "visual_description": One short sentence (at most 30 words) summarizing the chart's visual structure.
-Only output the JSON object.
+""" + RIGHT_AXIS_RULES_EN + """Only output the JSON object.
 """
 
 
@@ -542,7 +551,7 @@ _AXIS_REPAIR_VI = """Hướng dẫn:
 Hãy nhìn lại ảnh và trả về MỘT đối tượng JSON đúng các khóa sau:
 {type_keys}- "x_axis_label", "y_axis_label", "right_y_axis_label": tên trục in trên ảnh (chuỗi, "" nếu không có).
 - "y_axis_tickers": các nhãn trên trục tung bên trái, từ dưới lên trên.
-- "has_right_y_axis": true nếu có các nhãn số ở mép PHẢI biểu đồ, ngược lại false.
+- "has_right_y_axis": true chỉ khi bên phải, NGOÀI vùng vẽ, có một cột mốc số cách đều nhau; số nằm cạnh điểm hay cột là nhãn số liệu, không tính. Ngược lại false.
 - "right_y_axis_tickers": các nhãn trên trục tung bên phải, từ dưới lên trên.
 - "x_axis_tickers": các nhãn trên trục hoành, từ trái sang phải.
 {tick_rules}Chỉ ghi nhãn (số hoặc chữ) thật sự in trên ảnh, tối đa 20 mốc mỗi danh sách. Trục không tồn tại thì để danh sách rỗng [], KHÔNG tự suy ra.
@@ -555,7 +564,7 @@ _AXIS_REPAIR_EN = """Instruction:
 Look at the image again and return ONE JSON object with exactly these keys:
 {type_keys}- "x_axis_label", "y_axis_label", "right_y_axis_label": axis titles printed on the image (strings, "" if none).
 - "y_axis_tickers": labels on the left vertical axis, bottom to top.
-- "has_right_y_axis": true if there are numeric labels on the RIGHT edge of the chart, false otherwise.
+- "has_right_y_axis": true only if there is a column of evenly spaced numeric ticks on the right, OUTSIDE the plot area; numbers next to points or bars are data labels and do not count. Otherwise false.
 - "right_y_axis_tickers": labels on the right vertical axis, bottom to top.
 - "x_axis_tickers": labels on the horizontal axis, left to right.
 {tick_rules}Only write labels that are really printed, at most 20 per list. If an axis does not exist, use an empty list []; do NOT infer it.
@@ -617,8 +626,9 @@ Hãy ĐỌC các thông tin in trên ảnh và trả về MỘT đối tượng 
 - "legend": danh sách chuỗi tên các mục chú giải (giữ nguyên chữ trên ảnh, không dùng dict), tối đa 15 mục.
 - "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
 - "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
+- "has_right_y_axis": true chỉ khi có trục tung phải theo đúng mô tả ở mục đọc trục bên dưới, ngược lại false.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
-- "y_axis_tickers", "right_y_axis_tickers", "x_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Nhìn cả mép PHẢI: nếu ở đó có dãy số thì ghi vào "right_y_axis_tickers", không gộp vào "y_axis_tickers".
+- "y_axis_tickers", "right_y_axis_tickers", "x_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Chỉ ghi "right_y_axis_tickers" khi thật sự có trục tung phải (xem mục đọc trục bên dưới).
 
 """ + AXIS_READING_VI + TICK_RULES_VI + """
 Chỉ xuất đối tượng JSON.
@@ -632,9 +642,10 @@ Read the information printed on the image and return it as a JSON dictionary usi
 - "legend": List or dictionary of all legend entries.
 - "highlevel_legend_categories" and "finegrained_legend_subcategories": If the chart shows category hierarchy, list both, even if names overlap.
 - "legend_embedded": true if legend is within the chart; false if outside.
+- "has_right_y_axis": true only if there is a right vertical axis as described below, false otherwise.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": Axis labels (strings). May be empty.
 - "y_axis_tickers", "right_y_axis_tickers", "x_axis_tickers", "color_bar_tickers", "radial_axis_tickers": Tick values (List, at most 20 each). May be empty.
-""" + TICK_RULES_EN + """Only output the JSON object.
+""" + RIGHT_AXIS_RULES_EN + TICK_RULES_EN + """Only output the JSON object.
 """
 
 _TYPE_HEAD_STEP2_VI = """Hướng dẫn:
