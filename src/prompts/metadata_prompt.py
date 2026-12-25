@@ -149,11 +149,11 @@ CHART_TYPE_STEPS_VI: tuple[tuple[str, tuple[tuple[str | None, str], ...]], ...] 
         ),
     ),
     (
-        "Bước 4. Biểu đồ cột hoặc thanh (khối chữ nhật, đỉnh phẳng, cạnh thẳng)",
+        "Bước 4. Biểu đồ cột hoặc thanh (khối chữ nhật, đỉnh phẳng, cạnh thẳng). Phải có ÍT NHẤT 2 cột (đứng) hoặc 2 thanh (hàng ngang) riêng biệt; chỉ có một khối hoặc một vùng màu liền mạch thì KHÔNG thuộc bước này",
         (
-            ("bar_stacked", "mỗi hạng mục là MỘT cột riêng; giữa các cột PHẢI CÓ KHOẢNG TRỐNG và cột đầu, cột cuối không chạm trục. Mỗi cột được chia thành nhiều đoạn màu NỐI TIẾP theo chiều dài (đoạn này bắt đầu nơi đoạn kia kết thúc), đứng hoặc ngang, kể cả chồng 100%; ranh giới giữa các đoạn luôn THẲNG và SONG SONG với trục, KHÔNG XIÊN. Nhiều cột màu, độ cao khác nhau đứng CẠNH nhau là cột nhóm, KHÔNG phải bar_stacked. Mỗi cột chỉ có một màu thì KHÔNG phải bar_stacked. Số (nếu có in) nằm trong từng đoạn."),
-            ("bar_horizontal", "thanh nằm ngang, xuất phát từ trục tung; hạng mục ghi ở trục tung, giá trị đọc theo trục hoành. Số (nếu có in) nằm ở đầu thanh hoặc trong thân thanh."),
-            ("bar_vertical", "cột đứng, mọc từ trục hoành; hạng mục ghi ở trục hoành, giá trị đọc theo trục tung. Gồm cả cột nhóm, cột 3D và histogram (các cột DÍNH LIỀN nhau, trục hoành là các khoảng số như 0-10, 10-20, trục tung là tần số). Xác định đứng hay ngang theo HƯỚNG CỦA THANH, không theo hướng chữ hay tỉ lệ khung ảnh. Số (nếu có in) nằm ở đỉnh hoặc trong thân cột."),
+            ("bar_stacked", "có ÍT NHẤT 2 cột (hoặc 2 thanh ngang); mỗi hạng mục là MỘT cột riêng; giữa các cột PHẢI CÓ KHOẢNG TRỐNG và cột đầu, cột cuối không chạm trục. Mỗi cột được chia thành nhiều đoạn màu NỐI TIẾP theo chiều dài (đoạn này bắt đầu nơi đoạn kia kết thúc), đứng hoặc ngang, kể cả chồng 100%; ranh giới giữa các đoạn luôn THẲNG và SONG SONG với trục, KHÔNG XIÊN. Nhiều cột màu, độ cao khác nhau đứng CẠNH nhau là cột nhóm, KHÔNG phải bar_stacked. Mỗi cột chỉ có một màu thì KHÔNG phải bar_stacked. Số (nếu có in) nằm trong từng đoạn."),
+            ("bar_horizontal", "có ÍT NHẤT 2 thanh nằm ngang (hai hàng trở lên), xuất phát từ trục tung; hạng mục ghi ở trục tung, giá trị đọc theo trục hoành. Số (nếu có in) nằm ở đầu thanh hoặc trong thân thanh."),
+            ("bar_vertical", "có ÍT NHẤT 2 cột đứng, mọc từ trục hoành; hạng mục ghi ở trục hoành, giá trị đọc theo trục tung. Gồm cả cột nhóm, cột 3D và histogram (các cột DÍNH LIỀN nhau, trục hoành là các khoảng số như 0-10, 10-20, trục tung là tần số). Xác định đứng hay ngang theo HƯỚNG CỦA THANH, không theo hướng chữ hay tỉ lệ khung ảnh. Số (nếu có in) nằm ở đỉnh hoặc trong thân cột."),
         ),
     ),
     (
