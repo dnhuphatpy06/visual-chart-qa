@@ -93,20 +93,25 @@ CHART_TYPE_STEPS_VI: tuple[tuple[str, tuple[tuple[str | None, str], ...]], ...] 
         ),
     ),
     (
-        "Bước 2. Biểu đồ CÓ hệ trục",
+        "Bước 2. Biểu đồ CÓ hệ trục: trước tiên đếm trục tung",
+        (
+            ("combination", "có HAI trục tung, một bên TRÁI và một bên PHẢI, mỗi bên có dãy số riêng."),
+        ),
+    ),
+    (
+        "Bước 3. Biểu đồ CÓ hệ trục: có một trục tung",
         (
             ("heatmap", "lưới ô chữ nhật BẰNG NHAU phủ kín vùng vẽ theo hàng và cột, màu đậm nhạt thể hiện giá trị; thường có thang màu ở bên cạnh. CẢ HAI trục đều ghi tên hạng mục hoặc mốc, KHÔNG có trục giá trị để đo chiều cao. Không có ô nào cao hay dài hơn ô khác, phía trên các ô không có khoảng trống; giá trị đọc theo MÀU, không theo chiều dài. Số (nếu có in) nằm trong ô."),
             ("box", "hộp hoặc đoạn thẳng đứng có vạch ngang trung vị và râu, theo nhóm. Hộp LƠ LỬNG trong vùng vẽ, không nhất thiết mọc từ trục hoành: giữa đáy hộp hoặc đầu râu dưới và trục hoành thường có khoảng trống, mỗi hộp bắt đầu ở một độ cao khác nhau."),
             ("candlestick", "thân nến và bấc theo thời gian (mở, cao, thấp, đóng)."),
-            ("combination", "có từ HAI kiểu phần tử dữ liệu (cột + đường, cột + điểm, đường + miền...), HOẶC có trục tung thứ hai bên phải với thang số khác. Trước khi chọn line hay một loại cột, hãy tìm xem có đường chạy đè lên cột, hoặc cột mờ nằm sau đường hay không. Đường lưới, đường trung bình tham chiếu và râu sai số không tính là kiểu thứ hai. Số (nếu có in) nằm cạnh cột hoặc điểm."),
-            ("area", "vùng màu TÔ KÍN, LIỀN MẠCH, KHÔNG có khoảng trống hay khe hở: chạm sát trục hoành ở đáy, mép trái chạm trục tung, mép phải chạm sát mép vùng vẽ (nhãn đầu SÁT MÉP TRÁI, nhãn cuối SÁT MÉP PHẢI). Ranh giới giữa các lớp và mép trên là đường gấp khúc hoặc cong, thường XIÊN, các điểm gấp khúc THẲNG HÀNG theo chiều dọc tại các mốc trục hoành (mốc có thể cách nhau không đều, vd 2020, 2021, 2022, 2023 hoặc 2010, 2015, 2020, 2021). Chồng nhiều lớp, kể cả chồng 100%, vẫn là area, KHÔNG phải bar_stacked; lớp trên cùng có thể không chạm 100%."),
+            ("area", "vùng màu TÔ KÍN gồm nhiều lớp màu xếp chồng lên nhau, LIỀN MẠCH, KHÔNG có khoảng trống hay khe hở so với các trục. Ranh giới giữa các lớp và mép trên là đường gấp khúc, các điểm gấp khúc THẲNG HÀNG theo chiều dọc tại các mốc trục hoành."),
             ("line", "chỉ có đường (có hoặc không có điểm đánh dấu), không tô vùng bên dưới; nhiều đường trên cùng một trục vẫn là line. Dải màu đánh dấu giai đoạn không tính là tô vùng. Số (nếu có in) nằm cạnh các điểm."),
             ("bubble", "các hình tròn rời, kích thước thay đổi theo giá trị. Số (nếu có in) nằm trong hoặc cạnh bong bóng."),
-            ("scatter", "các điểm rời cùng cỡ, hai trục số."),
+            ("scatter", "các điểm rời cùng kích thước, hai trục số."),
         ),
     ),
     (
-        "Bước 3. Biểu đồ cột hoặc thanh (khối chữ nhật, đỉnh phẳng, cạnh thẳng)",
+        "Bước 4. Biểu đồ cột hoặc thanh (khối chữ nhật, đỉnh phẳng, cạnh thẳng)",
         (
             ("bar_stacked", "mỗi hạng mục là MỘT cột riêng; giữa các cột PHẢI CÓ KHOẢNG TRỐNG và cột đầu, cột cuối không chạm trục. Mỗi cột được chia thành nhiều đoạn màu NỐI TIẾP theo chiều dài (đoạn này bắt đầu nơi đoạn kia kết thúc), đứng hoặc ngang, kể cả chồng 100%; ranh giới giữa các đoạn luôn THẲNG và SONG SONG với trục, KHÔNG XIÊN. Nhiều cột màu, độ cao khác nhau đứng CẠNH nhau là cột nhóm, KHÔNG phải bar_stacked. Mỗi cột chỉ có một màu thì KHÔNG phải bar_stacked. Số (nếu có in) nằm trong từng đoạn."),
             ("bar_horizontal", "thanh nằm ngang, xuất phát từ trục tung; hạng mục ghi ở trục tung, giá trị đọc theo trục hoành. Số (nếu có in) nằm ở đầu thanh hoặc trong thân thanh."),
@@ -114,7 +119,7 @@ CHART_TYPE_STEPS_VI: tuple[tuple[str, tuple[tuple[str | None, str], ...]], ...] 
         ),
     ),
     (
-        "Còn lại",
+        "Bước 5. Còn lại",
         (
             ("other", "biểu đồ thật nhưng không thuộc loại nào ở trên (waterfall, gauge, sankey, gantt...)."),
         ),
