@@ -2,6 +2,8 @@
 
 Các họ model được hỗ trợ (khóa `family` trong configs/models.yaml):
 - `qwen2_5_vl`: Qwen2.5-VL-3B/7B-Instruct (model chính của đồ án, hội thoại nhiều lượt nhiều ảnh).
+- `qwen3_5`: Qwen3.5-9B (đa phương thức gốc, nạp bằng `AutoModelForMultimodalLM`; cần transformers mới nhất). Mặc định
+  TẮT chế độ thinking (`enable_thinking=False`); hỗ trợ lượng tử hóa 8-bit (`load_in_8bit`) và cơ chế chống lặp token.
 - `internvl`: InternVL3 / Vintern (tiling ảnh động 448px theo model card, `model.chat` với history).
 - `llava_chartinstruct`: ChartInstruct-LLaMA2-7B (baseline chart-specific E3, 1 lượt, 1 ảnh).
 - `paligemma`: ChartGemma (baseline chart-specific nhẹ, 1 lượt, 1 ảnh).
@@ -24,6 +26,7 @@ Usage (trong notebook Kaggle):
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -33,7 +36,8 @@ from src.mllm.anti_loop import BreakRepetition
 from src.mllm.base import BaseMLLM, MultimodalMessage, apply_stop_sequences
 
 SINGLE_TURN_FAMILIES = ("llava_chartinstruct", "paligemma")
-SUPPORTED_FAMILIES = ("qwen2_5_vl", "internvl", *SINGLE_TURN_FAMILIES)
+SUPPORTED_FAMILIES = ("qwen2_5_vl", "qwen3_5", "internvl", *SINGLE_TURN_FAMILIES)
+_QWEN_CHAT_FAMILIES = ("qwen2_5_vl", "qwen3_5")  # cùng cách dựng hội thoại: ảnh đặt trước văn bản trong mỗi lượt
 
 # Chuẩn hóa ảnh ImageNet dùng cho InternVL (theo model card)
 _IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -88,6 +92,28 @@ def _downscale(images: list[Image.Image], factor: float) -> list[Image.Image]:
     for img in images:
         w, h = img.size
         out.append(img.resize((max(28, int(w * factor)), max(28, int(h * factor))), Image.LANCZOS))
+    return out
+
+
+def _cap_pixels(images: list[Image.Image], max_pixels: int) -> list[Image.Image]:
+    """Thu nhỏ ảnh có số pixel vượt `max_pixels` (giữ tỉ lệ); ảnh nhỏ hơn giữ nguyên.
+
+    Dùng cho họ model mà processor không có tham số `max_pixels` đã biết (Qwen3.5).
+
+    Args:
+        images: Danh sách ảnh.
+        max_pixels: Số pixel tối đa mỗi ảnh.
+
+    Returns:
+        Danh sách ảnh đã giới hạn kích thước.
+    """
+    out = []
+    for img in images:
+        w, h = img.size
+        if w * h > max_pixels:
+            scale = (max_pixels / (w * h)) ** 0.5
+            img = img.resize((max(28, int(w * scale)), max(28, int(h * scale))), Image.LANCZOS)
+        out.append(img)
     return out
 
 
@@ -168,6 +194,8 @@ class LocalHFVLMClient(BaseMLLM):
         num_beams: int = 1,
         max_tiles: int = 6,
         loop_repeats: int = 10,
+        load_in_8bit: bool = False,
+        enable_thinking: bool = False,
     ):
         """Khởi tạo cấu hình (chưa nạp trọng số).
 
@@ -186,6 +214,8 @@ class LocalHFVLMClient(BaseMLLM):
             max_tiles: Số ô tối đa khi tiling ảnh InternVL.
             loop_repeats: Một đoạn lặp liên tiếp từ chừng này lần thì chặn lặp tiếp (src/mllm/anti_loop.py);
                 0 = tắt. Không áp dụng cho InternVL (sinh qua `model.chat`).
+            load_in_8bit: Lượng tử hóa 8-bit (bitsandbytes LLM.int8); ưu tiên hơn `load_in_4bit` khi cả hai bật.
+            enable_thinking: Chỉ cho họ `qwen3_5`: False = tắt chế độ suy nghĩ `<think>` (mặc định của model là bật).
 
         Raises:
             ValueError: Họ model không được hỗ trợ.
@@ -196,6 +226,8 @@ class LocalHFVLMClient(BaseMLLM):
         self.family = family
         self.device = device
         self.load_in_4bit = load_in_4bit
+        self.load_in_8bit = load_in_8bit
+        self.enable_thinking = enable_thinking
         self.max_pixels = max_pixels
         self.dtype_name = dtype
         self.max_memory = max_memory
@@ -230,6 +262,8 @@ class LocalHFVLMClient(BaseMLLM):
             family=self.family,
             device=self.device,
             load_in_4bit=self.load_in_4bit,
+            load_in_8bit=self.load_in_8bit,
+            enable_thinking=self.enable_thinking if self.family == "qwen3_5" else None,
             max_pixels=self.max_pixels,
             dtype=self.dtype_name,
             num_beams=self.num_beams,
@@ -258,7 +292,11 @@ class LocalHFVLMClient(BaseMLLM):
             )
         dtype = _torch_dtype(self.dtype_name)
         kwargs: dict[str, Any] = {**_dtype_kwarg(dtype)}
-        if self.load_in_4bit:
+        if self.load_in_8bit:
+            from transformers import BitsAndBytesConfig
+
+            kwargs["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
+        elif self.load_in_4bit:
             from transformers import BitsAndBytesConfig
 
             kwargs["quantization_config"] = BitsAndBytesConfig(
@@ -289,6 +327,18 @@ class LocalHFVLMClient(BaseMLLM):
             self._model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                 self.model_name, attn_implementation="sdpa", **kwargs
             ).eval()
+        elif self.family == "qwen3_5":
+            import transformers
+            from transformers import AutoProcessor
+
+            auto_cls = getattr(transformers, "AutoModelForMultimodalLM", None)
+            if auto_cls is None:
+                raise RuntimeError(
+                    f"transformers {transformers.__version__} chưa có AutoModelForMultimodalLM (cần cho Qwen3.5): "
+                    "chạy `pip install -U transformers accelerate` (hoặc cài từ nhánh main của GitHub) rồi khởi động lại kernel."
+                )
+            self._processor = AutoProcessor.from_pretrained(self.model_name)
+            self._model = auto_cls.from_pretrained(self.model_name, attn_implementation="sdpa", **kwargs).eval()
         elif self.family == "internvl":
             from transformers import AutoModel, AutoTokenizer
 
@@ -396,7 +446,7 @@ class LocalHFVLMClient(BaseMLLM):
         msgs = list(messages)
         for attempt in range(3):
             try:
-                if self.family == "qwen2_5_vl":
+                if self.family in _QWEN_CHAT_FAMILIES:
                     text, usage = self._generate_qwen25_vl(msgs, temp, max_new, stop)
                 elif self.family == "internvl":
                     text, usage = self._generate_internvl(msgs, temp, max_new, stop)
@@ -415,7 +465,10 @@ class LocalHFVLMClient(BaseMLLM):
     def _generate_qwen25_vl(
         self, messages: list[MultimodalMessage], temperature: float, max_new_tokens: int, stop: list[str] | None
     ) -> tuple[str, dict[str, Any]]:
-        """Suy luận Qwen2.5-VL: dựng chat template với ảnh đặt trước văn bản trong mỗi lượt.
+        """Suy luận Qwen2.5-VL / Qwen3.5: dựng chat template với ảnh đặt trước văn bản trong mỗi lượt.
+
+        Qwen3.5: tắt thinking qua `enable_thinking` của chat template, giới hạn pixel ảnh bằng `max_pixels` (tự thu nhỏ),
+        và xóa khối `<think>...</think>` còn sót trong phản hồi.
 
         Args:
             messages: Hội thoại.
@@ -438,13 +491,20 @@ class LocalHFVLMClient(BaseMLLM):
             content.append({"type": "text", "text": msg.text})
             chat.append({"role": msg.role, "content": content})
 
-        prompt = self._processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
+        template_kw: dict[str, Any] = {}
+        if self.family == "qwen3_5":
+            template_kw["enable_thinking"] = self.enable_thinking
+            if self.max_pixels:
+                images = _cap_pixels(images, self.max_pixels)
+        prompt = self._processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True, **template_kw)
         inputs = self._processor(text=[prompt], images=images or None, padding=True, return_tensors="pt").to(self._input_device)
         kw = self._gen_kwargs(temperature, max_new_tokens, stop, self._processor.tokenizer)
         with torch.inference_mode():
             out = self._model.generate(**inputs, **kw)
         trimmed = out[:, inputs.input_ids.shape[1]:]
         text = self._processor.batch_decode(trimmed, skip_special_tokens=True)[0]
+        if self.family == "qwen3_5":
+            text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
         usage = {"prompt_tokens": int(inputs.input_ids.shape[1]), "completion_tokens": int(trimmed.shape[1]), "n_images": len(images)}
         if "logits_processor" in kw:
             usage["loop_blocks"] = kw["logits_processor"][0].blocked

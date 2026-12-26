@@ -669,6 +669,43 @@ NOTEBOOKS["00_setup_and_tools_check.ipynb"] = [
 
 
 # ----------------------------------------------------------------------------------------------
+METADATA_PROMPT_QWEN35_VI = """Hướng dẫn:
+Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ phân tích ảnh biểu đồ dữ liệu.
+Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đối tượng JSON với đúng các khóa dưới đây. Trả lời thẳng, không giải thích ngoài JSON.
+
+Các khóa cần trả về:
+- "chart_type_evidence": MỘT câu (tối đa 40 từ) giải thích loại biểu đồ bằng đặc điểm của chính loại đó NHÌN THẤY trên ảnh này (hình dạng phần tử dữ liệu, hệ trục, cách sắp xếp). Không chỉ lặp lại tên loại, tiêu đề hay chủ đề. Viết khóa này TRƯỚC "chart_type".
+- "chart_type": chỉ ghi MỘT nhãn hợp lệ sau, chép đúng nguyên văn (kể cả dấu gạch dưới), không dịch:
+  "bar_vertical" (cột đứng mọc từ trục hoành, gồm cả cột nhóm và histogram),
+  "bar_horizontal" (thanh nằm ngang, hạng mục ở trục tung),
+  "bar_stacked" (mỗi cột chia thành nhiều đoạn màu nối tiếp, kể cả chồng 100%),
+  "line" (một hay nhiều đường, không tô vùng bên dưới),
+  "area" (vùng màu tô kín liền mạch, kể cả miền chồng),
+  "combination" (kết hợp nhiều dạng như cột + đường, thường có hai trục tung trái và phải),
+  "pie" (hình tròn hoặc vành khuyên, một hay nhiều vòng, chia miếng theo góc),
+  "radar" (các trục tỏa từ tâm, điểm giá trị nối thành đa giác khép kín),
+  "rose" (các múi quạt cùng góc, bán kính khác nhau),
+  "treemap" (các hình chữ nhật ghép sát lát kín khung),
+  "box" (hộp có vạch trung vị và râu),
+  "heatmap" (lưới ô, màu đậm nhạt thể hiện giá trị).
+- "title": tiêu đề chính xác như hiển thị (giữ nguyên ngôn ngữ trên ảnh).
+- "legend": danh sách hoặc dict mọi mục chú giải (giữ nguyên chữ trên ảnh).
+- "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
+- "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
+- "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
+- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Chỉ ghi "right_y_axis_tickers" khi thật sự có trục tung phải.
+- "annotation_type": "annotated" hoặc "unannotated".
+  - "annotated": giá trị số được in trực tiếp trên biểu đồ.
+  - "unannotated": không in giá trị số.
+- "visual_description": tóm tắt ngắn gọn cấu trúc trực quan của biểu đồ.
+
+Quy tắc định dạng đầu ra:
+- Chỉ xuất MỘT đối tượng JSON hợp lệ, không bọc trong ```, không thêm chữ nào trước hoặc sau.
+- Mỗi mốc trục là MỘT chuỗi trong ngoặc kép: ["0%", "20%"], KHÔNG viết [0%, 20%]. Chép đúng như in trên ảnh.
+- Nhiều nhãn GIỐNG NHAU liền nhau thì chỉ ghi MỘT lần. Không có thông tin thì để "" hoặc [].
+- Ghi các khóa theo đúng thứ tự trên."""
+
+
 # 00b: kiểm tra riêng P1 (metadata) và P2 (phân loại câu hỏi) của orchestrator
 # ----------------------------------------------------------------------------------------------
 NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
@@ -683,33 +720,51 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         Ô cấu hình có `METADATA_PROMPT_OVERRIDE` / `QUESTION_PROMPT_OVERRIDE` để thử sửa prompt ngay trong notebook
         (không cần commit). Mỗi ảnh P1 tốn một lượt gọi có ảnh; P2 chỉ gọi văn bản nên rất nhanh.
 
+        **Cấu hình lần chạy Qwen3.5-9B (8-bit):** nhánh `vichartx/test-qwen-35-9b`, preset `qwen35_9b_8bit_local`, mỗi loại
+        ViChartX 10 ảnh, trích metadata bằng MỘT prompt duy nhất (`METADATA_PROMPT_OVERRIDE`, có kèm mô tả 12 nhãn hợp lệ),
+        tắt chế độ hai lượt, tắt lượt phân biệt area/bar, tắt hỏi lại trục và tắt lượt hỏi lại riêng `chart_type`;
+        phản hồi metadata tối đa 1024 token.
+
         Mục 7b xuất `p1_metadata_report.html` (mở offline): mỗi mẫu có ảnh, nhãn gốc, metadata, routing và nguyên văn mọi
         prompt / phản hồi, kể cả lượt hỏi lại trục (`REPAIR_ROUNDS`).
     '''),
     config_cell(["E6_chartagent"], subset_name="p1_all", per_type=0, extra='''
         # ViChartX có 224 ảnh (12 loại, ít nhất 10 ảnh/loại, mỗi ảnh có cả bản co_so_lieu và khong_so_lieu). PER_TYPE = 0 giữ
         # MỌI câu hỏi để chọn ảnh theo loại không bị thiếu; chọn mẫu P1/P2 do N_PER_TYPE_P1 / MAX_P2 bên dưới quyết định.
-        BRANCH = "fix/oom_chartagent"      # notebook này chạy code của nhánh này (các notebook khác dùng main)
+        BRANCH = "vichartx/test-qwen-35-9b"  # notebook này chạy code của nhánh này (PHẢI đã push lên GitHub; các notebook khác dùng main)
+        MODEL = "qwen35_9b_8bit_local"     # Qwen3.5-9B, 8-bit (configs/models.yaml); tắt thinking, giữ cơ chế chặn lặp token
         # Chỉ chạy các loại này (tên `source` trong manifest ViChartX; multi-axes = combination). None = mọi loại.
-        P1_TYPES = ["bar_chart", "line_chart", "area_chart", "multi-axes"]
+        P1_TYPES = None                    # None = cả 12 loại của ViChartX
         N_PER_TYPE_P1 = 10                 # số ảnh mỗi loại để thử P1 (xen kẽ có/không in số); 10 = hết ảnh của loại ít nhất
-        MAX_P1 = 40                        # trần tổng số ảnh P1 = 4 loại x 10; ~40s/ảnh => khoảng 25-30 phút
+        MAX_P1 = 120                       # trần tổng số ảnh P1 = 12 loại x 10 (chưa đo thời gian: 8-bit trên T4 chậm hơn 4-bit)
         MAX_P2 = 200                       # trần số câu hỏi P2, lấy NGẪU NHIÊN (SEED) trên toàn bộ manifest; gọi văn bản, nhanh
-        WITH_VOCABULARY = True             # nối danh sách tên loại biểu đồ vào P1 (bổ sung của đồ án)
+        WITH_VOCABULARY = True             # chỉ có tác dụng khi KHÔNG dùng METADATA_PROMPT_OVERRIDE (prompt dưới đã kèm nhãn hợp lệ)
         QUESTION_CLASSIFIER = "llm"        # "llm" | "rule" (P2)
-        TWO_STEP_METADATA = True           # True = lượt 1 đọc tiêu đề/chú giải/trục, lượt 2 phân loại (METADATA_PROMPT_OVERRIDE thì tắt)
+        TWO_STEP_METADATA = False          # False = trích metadata bằng MỘT prompt duy nhất (True = lượt 1 đọc trục, lượt 2 phân loại)
         SPLIT_CLASSIFICATION = False       # True = tách lời gọi: lượt ngắn (chart_type + annotation_type) rồi lượt metadata
-        DISAMBIGUATE_AREA_STACKED = False  # True = khi ra area/bar_stacked, gọi thêm một lượt ngắn chỉ chọn giữa hai nhãn (tạm tắt)
-        REPAIR_ROUNDS = 0                  # số vòng hỏi lại trục (mục 7b); 0 = tắt (luật không sửa kết quả model)
-        METADATA_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P1 để thử nghiệm (None = dùng prompt trong repo)
+        DISAMBIGUATE_AREA_STACKED = False  # False = TẮT lượt phân biệt area/bar sau khi trích metadata
+        REPAIR_ROUNDS = 0                  # số vòng hỏi lại trục (mục 7b); 0 = TẮT bước kiểm tra trục sau khi trích metadata
+        METADATA_MAX_TOKENS = 1024         # trần số token phản hồi của lượt trích metadata (mặc định repo: 768)
+        RETRY_CHART_TYPE = False           # False = TẮT lượt hỏi lại riêng chart_type khi JSON thiếu khóa này (mẫu đó tính là sai)
+        # P1 một prompt duy nhất cho Qwen3.5: danh sách nhãn hợp lệ của ViChartX + quy tắc định dạng JSON
+        METADATA_PROMPT_OVERRIDE = """@@PROMPT@@"""
         QUESTION_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P2, phải chứa {query}
         # Chạy lại CHỈ các ảnh P1 còn sai loại biểu đồ sau lần retest trước, để thử prompt hiện tại.
         # Khóa = số thứ tự [i/120] trong log lần chạy đầy đủ, giá trị = loại gốc (dùng để kiểm tra khớp thứ tự).
         # Thứ tự chỉ ổn định khi giữ nguyên SEED, SUBSET_NAME, N_PER_TYPE_P1, MAX_P1 và dataset. None = chạy toàn bộ.
         # Lọc theo P1_TYPES làm đổi thứ tự so với lần chạy đủ 12 loại, nên khóa [i/120] không còn khớp: PHẢI để None.
         RETEST_WRONG = None
-    '''),
-    SETUP_MD, SETUP_CODE, PIP_CODE, ENV_CODE, DATA_MD, DATA_CODE,
+    '''.replace("@@PROMPT@@", METADATA_PROMPT_QWEN35_VI.replace("\n", "\n        "))),
+    SETUP_MD, SETUP_CODE, PIP_CODE,
+    code('''
+        # Qwen3.5 cần transformers mới nhất (AutoModelForMultimodalLM) + bitsandbytes cho 8-bit; chạy TRƯỚC khi import transformers
+        !pip install -q -U transformers accelerate bitsandbytes 2>&1 | tail -n 3
+        import transformers
+        if not hasattr(transformers, "AutoModelForMultimodalLM"):   # bản PyPI chưa có thì cài từ nhánh main
+            !pip install -q "transformers @ git+https://github.com/huggingface/transformers.git@main" 2>&1 | tail -n 3
+            raise SystemExit("Đã cài transformers từ nhánh main: KHỞI ĐỘNG LẠI kernel rồi chạy lại từ ô đầu.")
+        print("transformers", transformers.__version__, "| AutoModelForMultimodalLM:", hasattr(transformers, "AutoModelForMultimodalLM"))
+    '''), ENV_CODE, DATA_MD, DATA_CODE,
     md('''
         ## 3. Nạp MLLM và dựng orchestrator
         Dùng `agent.orchestrator_model` trong `configs/default.yaml` (hoặc `MODEL`). `lang` lấy theo từng mẫu khi `LANG="auto"`.
@@ -750,9 +805,10 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
                                       image_max_side=cfg["agent"].get("tool_image_max_side"),
                                       split_classification=SPLIT_CLASSIFICATION,
                                       two_step_metadata=two_step,
+                                      retry_chart_type=RETRY_CHART_TYPE,
                                       disambiguate_area_stacked=DISAMBIGUATE_AREA_STACKED,
                                       repair_rounds=REPAIR_ROUNDS,
-                                      metadata_max_tokens=cfg["agent"].get("metadata_max_tokens", 768),
+                                      metadata_max_tokens=METADATA_MAX_TOKENS,
                                       repair_max_tokens=cfg["agent"].get("repair_max_tokens", 512))
                 base = get_prompts(lang)
                 meta_prompt = METADATA_PROMPT_OVERRIDE or build_metadata_prompt(lang, with_vocabulary=WITH_VOCABULARY)
@@ -1027,7 +1083,17 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
             item["stages"], item["calls"] = trace.data["stages"], trace.data["mllm_calls"]
             report_items.append(item)
 
-        html_path = render_metadata_report(report_items, f"{OUT_ROOT}/p1_metadata_report.html")
+        d_sum = df_p1.assign(parse_ok=df_p1["parse_ok"].fillna(False).astype(float))
+        by_t = d_sum.groupby("gt_type").agg(n=("type_ok", "size"), loai_dung=("type_ok", "mean"), lop_routing_dung=("routing_ok", "mean"),
+                                            annot_dung=("annot_ok", "mean"), json_ok=("parse_ok", "mean"), giay_moi_anh=("latency_s", "mean"))
+        tong = pd.DataFrame([{"n": len(d_sum), "loai_dung": d_sum["type_ok"].mean(), "lop_routing_dung": d_sum["routing_ok"].mean(),
+                              "annot_dung": d_sum["annot_ok"].mean(), "json_ok": d_sum["parse_ok"].mean(),
+                              "giay_moi_anh": d_sum["latency_s"].mean()}], index=["TỔNG"])
+        summary_html = (f"<h2>Tổng hợp</h2><p>Model: <b>{mkey}</b> | một prompt duy nhất (two_step={two_step}, split={SPLIT_CLASSIFICATION}, "
+                        f"phân biệt area/bar={DISAMBIGUATE_AREA_STACKED}, hỏi lại trục={REPAIR_ROUNDS}) | seed={SEED} | "
+                        f"{N_PER_TYPE_P1} ảnh mỗi loại</p>"
+                        + pd.concat([by_t, tong]).to_html(float_format=lambda v: f"{v:.2f}", border=0, classes="summary"))
+        html_path = render_metadata_report(report_items, f"{OUT_ROOT}/p1_metadata_report.html", summary_html=summary_html)
         print(f"Đã ghi {html_path} ({html_path.stat().st_size / 1e6:.1f} MB, {len(report_items)} mẫu)")
     '''),
     md('''

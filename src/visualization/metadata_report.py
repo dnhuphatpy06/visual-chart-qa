@@ -160,13 +160,14 @@ def _card(item: dict[str, Any], max_side: int) -> str:
     )
 
 
-def render_metadata_report(items: list[dict[str, Any]], path: str | Path, image_max_side: int = 900) -> Path:
+def render_metadata_report(items: list[dict[str, Any]], path: str | Path, image_max_side: int = 900, summary_html: str = "") -> Path:
     """Ghi báo cáo HTML.
 
     Args:
         items: Danh sách mẫu (xem docstring của module).
         path: File đích.
         image_max_side: Cạnh dài tối đa của ảnh nhúng.
+        summary_html: Khối HTML tổng hợp (bảng độ chính xác...) đặt ngay dưới tiêu đề; rỗng = không có.
 
     Returns:
         Đường dẫn file đã ghi.
@@ -177,7 +178,8 @@ def render_metadata_report(items: list[dict[str, Any]], path: str | Path, image_
         '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Luồng metadata</title>'
         f"<style>{_CSS}</style></head><body><h1>Luồng metadata: {len(items)} mẫu</h1>"
-        '<div class="bar"><button onclick="show(\'all\')">Tất cả</button>'
+        + summary_html
+        + '<div class="bar"><button onclick="show(\'all\')">Tất cả</button>'
         "<button onclick=\"show('wrong')\">Sai loại hoặc ký hiệu số</button>"
         "<button onclick=\"show('repaired')\">Có hỏi lại trục</button></div>"
         + "".join(_card(i, image_max_side) for i in items)

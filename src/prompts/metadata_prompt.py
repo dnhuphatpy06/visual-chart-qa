@@ -82,12 +82,32 @@ TICK_RULES_EN = """- Write every tick as a quoted string: ["0%", "20%"], NOT [0%
 - When identical labels follow each other on an axis (e.g. "1/24", "1/24", "1/24", "2/24"), write each one ONCE: ["1/24", "2/24"]. When no new label is left, close the list and go on to the next key.
 """
 
+# Dòng "chart_type" của prompt gốc tiếng Việt: liệt kê 12 nhãn hợp lệ của tập ViChartX (ChartX tiếng Việt) kèm dấu hiệu ngắn.
+# PHẢI nằm trên MỘT dòng (`_key_line` chỉ lấy một dòng cho lượt hai của chế độ hai lượt). Nhãn là khóa chuẩn của
+# `CHART_TYPE_STEPS_VI`; ánh xạ từ nhãn gốc của ViChartX: bar_chart -> bar_vertical/bar_horizontal/bar_stacked,
+# line_chart -> line, area_chart -> area, multi-axes -> combination, pie_chart + rings -> pie, histogram -> bar_vertical.
+CHART_TYPE_LINE_VICHARTX_VI = (
+    '- "chart_type": chỉ ghi MỘT nhãn hợp lệ sau, chép đúng nguyên văn (kể cả dấu gạch dưới), không dịch: '
+    '"bar_vertical" (cột đứng mọc từ trục hoành, gồm cả cột nhóm và histogram), '
+    '"bar_horizontal" (thanh nằm ngang, hạng mục ở trục tung), '
+    '"bar_stacked" (mỗi cột chia thành nhiều đoạn màu nối tiếp, kể cả chồng 100%), '
+    '"line" (một hay nhiều đường, không tô vùng bên dưới), '
+    '"area" (vùng màu tô kín liền mạch, kể cả miền chồng), '
+    '"combination" (kết hợp nhiều dạng như cột + đường, thường có hai trục tung trái và phải), '
+    '"pie" (hình tròn hoặc vành khuyên, một hay nhiều vòng, chia miếng theo góc), '
+    '"radar" (các trục tỏa từ tâm, điểm giá trị nối thành đa giác khép kín), '
+    '"rose" (các múi quạt cùng góc, bán kính khác nhau), '
+    '"treemap" (các hình chữ nhật ghép sát lát kín khung), '
+    '"box" (hộp có vạch trung vị và râu), '
+    '"heatmap" (lưới ô, màu đậm nhạt thể hiện giá trị).'
+)
+
 METADATA_EXTRACTION_PROMPT_VI = """Hướng dẫn:
 Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ phân tích ảnh biểu đồ dữ liệu.
 Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đối tượng JSON với đúng các khóa dưới đây.
 
 - "chart_type_evidence": MỘT câu (tối đa 40 từ) giải thích loại biểu đồ bằng đặc điểm của chính loại đó NHÌN THẤY trên ảnh này (hình dạng phần tử dữ liệu, hệ trục, cách sắp xếp). Không chỉ lặp lại tên loại, tiêu đề hay chủ đề.
-- "chart_type": loại biểu đồ, vd biểu đồ tròn, biểu đồ tròn nhiều vòng, biểu đồ cột, biểu đồ đường, biểu đồ hộp...
+""" + CHART_TYPE_LINE_VICHARTX_VI + """
 - "title": tiêu đề chính xác như hiển thị (giữ nguyên ngôn ngữ trên ảnh).
 - "legend": danh sách hoặc dict mọi mục chú giải (giữ nguyên chữ trên ảnh).
 - "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
@@ -288,7 +308,7 @@ def render_evidence_examples(lang: str = "en") -> str:
 
 
 # Hai dòng của prompt gốc (paper) được thay khi dùng bản có nhãn: nhãn loại biểu đồ và legend gọn hơn
-_VI_CHART_TYPE_LINE_OLD = '- "chart_type": loại biểu đồ, vd biểu đồ tròn, biểu đồ tròn nhiều vòng, biểu đồ cột, biểu đồ đường, biểu đồ hộp...'
+_VI_CHART_TYPE_LINE_OLD = CHART_TYPE_LINE_VICHARTX_VI
 _VI_CHART_TYPE_LINE_NEW = '- "chart_type": loại biểu đồ, chỉ ghi MỘT nhãn trong danh sách "Các loại biểu đồ" ở cuối (vd "bar_vertical", "area").'
 _VI_LEGEND_LINE_OLD = '- "legend": danh sách hoặc dict mọi mục chú giải (giữ nguyên chữ trên ảnh).'
 _VI_LEGEND_LINE_NEW = '- "legend": danh sách chuỗi tên các mục chú giải (giữ nguyên chữ trên ảnh, không dùng dict), tối đa 15 mục.'

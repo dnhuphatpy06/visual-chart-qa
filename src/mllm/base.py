@@ -268,6 +268,8 @@ def build_mllm(model_key: str, project_config: dict[str, Any], **overrides: Any)
             num_beams=spec.get("num_beams", 1),
             max_tiles=spec.get("max_tiles", 6),
             loop_repeats=spec.get("loop_repeats", 10),
+            load_in_8bit=spec.get("load_in_8bit", False),
+            enable_thinking=spec.get("enable_thinking", False),
         )
 
     raise ValueError(f"Backend không được hỗ trợ: '{backend}'")

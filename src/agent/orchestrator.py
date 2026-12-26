@@ -232,6 +232,7 @@ class ChartOrchestrator:
         repair_rounds: int = 0,
         repair_max_tokens: int = 512,
         two_step_metadata: bool = False,
+        retry_chart_type: bool = True,
     ):
         """Khởi tạo orchestrator.
 
@@ -254,6 +255,8 @@ class ChartOrchestrator:
             repair_max_tokens: Số token tối đa của mỗi lượt hỏi lại.
             two_step_metadata: True = hai lượt: đọc thông tin in trên ảnh, rồi phân loại (xem `_extract_two_step`).
                 `split_classification` bật thì chế độ đó được ưu tiên.
+            retry_chart_type: True (mặc định, hành vi gốc) = JSON metadata thiếu `chart_type` thì hỏi lại MỘT lượt riêng
+                chỉ về chart_type. False = không hỏi lại: mẫu đó giữ `chart_type` rỗng (để đếm đúng lỗi của prompt chính).
         """
         self.mllm = mllm
         self.lang = lang
@@ -268,6 +271,7 @@ class ChartOrchestrator:
         self.repair_rounds = int(repair_rounds or 0)
         self.repair_max_tokens = repair_max_tokens
         self.two_step_metadata = two_step_metadata
+        self.retry_chart_type = retry_chart_type
 
     def extract_metadata(self, chart_image: Image.Image, trace: TraceRecorder | None = None) -> dict[str, Any]:
         """Trích metadata biểu đồ (N.1.3).
@@ -302,7 +306,7 @@ class ChartOrchestrator:
                 _note(trace, "chart_type và annotation_type lấy từ lượt phân loại ngắn, ghi đè JSON này.")
         # Vẫn thiếu chart_type: hỏi lại MỘT lần chỉ riêng chart_type rồi gộp vào thông tin đã có
         retry = None
-        if not str((parsed or {}).get("chart_type") or "").strip():
+        if self.retry_chart_type and not str((parsed or {}).get("chart_type") or "").strip():
             retry = self._ask_chart_type(img, trace)
             if retry["chart_type"]:
                 parsed = {**(parsed or {}), "chart_type": retry["chart_type"]}
