@@ -24,6 +24,7 @@ Usage (trong notebook Kaggle):
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from typing import Any
@@ -244,6 +245,7 @@ class LocalHFVLMClient(BaseMLLM):
         Raises:
             RuntimeError: Nếu không có GPU (dự án cấm chạy model trên CPU).
         """
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         import torch
 
         if not torch.cuda.is_available():
@@ -456,13 +458,20 @@ class LocalHFVLMClient(BaseMLLM):
             prompt = self._processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
         inputs = self._processor(text=[prompt], images=images or None, padding=True, return_tensors="pt").to(self._input_device)
         kw = self._gen_kwargs(temperature, max_new_tokens, stop, self._processor.tokenizer)
+        # Chỉ tính logits cho token cuối (tránh cấp phát ~4.8 GiB cho 8000 prompt tokens x vocab 152k trên T4)
         with torch.inference_mode():
-            out = self._model.generate(**inputs, **kw)
-        trimmed = out[:, inputs.input_ids.shape[1]:]
+            try:
+                out = self._model.generate(**inputs, **kw, logits_to_keep=1)
+            except TypeError:
+                out = self._model.generate(**inputs, **kw)
+        prompt_len = int(inputs.input_ids.shape[1])
+        trimmed = out[:, prompt_len:]
+        completion_len = int(trimmed.shape[1])
         text = self._processor.batch_decode(trimmed, skip_special_tokens=True)[0]
+        del inputs, out, trimmed
         if self.family == "qwen3_vl":
             text = re.sub(r"<think>.*?</think>\s*", "", text, flags=re.DOTALL)
-        usage = {"prompt_tokens": int(inputs.input_ids.shape[1]), "completion_tokens": int(trimmed.shape[1]), "n_images": len(images)}
+        usage = {"prompt_tokens": prompt_len, "completion_tokens": completion_len, "n_images": len(images)}
         return text, usage
 
     def _internvl_pixels(self, images: list[Image.Image]) -> tuple[Any, list[int]]:

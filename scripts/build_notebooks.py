@@ -148,7 +148,8 @@ PIP_CODE = code('''
 ''')
 
 ENV_CODE = code('''
-    import json
+    import json, os
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     from src.config import load_project_config
     from src.experiments.environment import (assign_devices, code_version, environment_snapshot, is_kaggle,
                                              load_kaggle_secrets, require_gpu)
