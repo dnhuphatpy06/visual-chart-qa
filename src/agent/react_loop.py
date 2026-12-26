@@ -120,6 +120,29 @@ def prune_images(messages: list[MultimodalMessage], keep_last: int) -> list[Mult
     return list(reversed(out))
 
 
+def compact_history(messages: list[MultimodalMessage], keep_recent_msgs: int = 4) -> list[MultimodalMessage]:
+    """Thu gọn các lượt ReAct cũ để chặn prompt phình to gây OOM trên T4 (không sửa list gốc)."""
+    first_img_idx = next((i for i, m in enumerate(messages) if m.images), 0)
+    prefix_end = first_img_idx + 1
+    if len(messages) - prefix_end <= keep_recent_msgs:
+        return list(messages)
+    out = list(messages[:prefix_end])
+    for m in messages[prefix_end:-keep_recent_msgs]:
+        if m.role == "assistant":
+            code = extract_python_code(m.text)
+            if code:
+                thought = extract_thought(m.text)
+                t_short = f"{thought[:160]}..." if len(thought) > 160 else thought
+                text = f"THOUGHT: {t_short}\nACTION:\n```python\n{code}\n```"
+            else:
+                text = f"{m.text[:240]}..." if len(m.text) > 240 else m.text
+        else:
+            text = f"{m.text[:300]}... [truncated]" if len(m.text) > 300 else m.text
+        out.append(MultimodalMessage(m.role, text, list(m.images)))
+    out.extend(messages[-keep_recent_msgs:])
+    return out
+
+
 class ReActLoop:
     """Bộ chạy vòng ReAct có ghi vết."""
 
@@ -221,7 +244,7 @@ class ReActLoop:
         for step in range(self.max_steps):
             try:
                 reply_raw = traced_generate(
-                    self.mllm, prune_images(messages, self.max_images_in_context), purpose=f"react_step_{step}",
+                    self.mllm, compact_history(prune_images(messages, self.max_images_in_context)), purpose=f"react_step_{step}",
                     trace=self.trace, max_tokens=self.max_new_tokens, stop=self.stop, log_prompt=False,
                 )
             except Exception as exc:  # noqa: BLE001
@@ -302,7 +325,7 @@ class ReActLoop:
         if self.on_max_steps == "force_answer":
             self._add(messages, "user", self.protocol.force_answer_text, tag="force")
             try:
-                reply = traced_generate(self.mllm, prune_images(messages, self.max_images_in_context), purpose="force_answer",
+                reply = traced_generate(self.mllm, compact_history(prune_images(messages, self.max_images_in_context)), purpose="force_answer",
                                         trace=self.trace, max_tokens=self.max_new_tokens, stop=self.stop, log_prompt=False)
             except Exception as exc:  # noqa: BLE001
                 return LoopResult(None, "mllm_error", self.max_steps, last_reply=last_reply, tool_calls=n_tool_calls,

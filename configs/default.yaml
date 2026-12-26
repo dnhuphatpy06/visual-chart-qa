@@ -29,8 +29,8 @@ agent:
   # để không tốn API; đổi sang gemini_2_5_flash / gpt_4o nếu có key.
   orchestrator_model: qwen25_vl_7b_local
   reasoning_model: qwen25_vl_7b_local
-  # Paper dùng tối đa 15 vòng; với model 7B trên T4, 10 vòng là đủ và tiết kiệm thời gian.
-  max_steps: 10
+  # Paper dùng tối đa 15 vòng; trên T4 với Qwen 7B/9B, 7 vòng đủ giải mà tránh phình KV-cache/OOM.
+  max_steps: 7
   temperature: 0.0
   # --- Các thành phần của ChartAgent (bật/tắt từng thành phần) ---
   enable_smart_routing: true          # tắt = mọi câu hỏi đều vào vòng ReAct
@@ -49,7 +49,7 @@ agent:
   max_images_per_step: 1              # số ảnh trung gian tối đa lấy từ 1 bước
   intermediate_image_max_side: 512    # cạnh dài tối đa ảnh trung gian khi gửi cho MLLM
   tool_image_max_side: 2000           # ảnh gốc lớn hơn sẽ được thu nhỏ trước khi đưa vào tool
-  max_new_tokens_per_step: 768
+  max_new_tokens_per_step: 512
   stop_sequences: ["OBSERVATION:", "\nObservation:", "Observation:"]
   exec_timeout_sec: 180               # giới hạn thời gian 1 khối code (chỉ áp dụng trên Linux)
   max_stdout_chars: 2500

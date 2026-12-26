@@ -126,7 +126,7 @@ class ChartAgent:
             (đáp án đã tách, phản hồi thô).
         """
         prompt = self.prompts.baseline(self.cfg.direct_answer_style).format(query=query)
-        resp = traced_generate(self.mllm, [MultimodalMessage("user", prompt, [image])], purpose=purpose, trace=trace, max_tokens=768)
+        resp = traced_generate(self.mllm, [MultimodalMessage("user", prompt, [image])], purpose=purpose, trace=trace, max_tokens=1536)
         return parse_free_answer(resp, self.cfg.direct_answer_style), resp
 
     def _observation(self, res: ExecutionResult, n_images: int, attached: bool) -> str:
