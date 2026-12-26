@@ -694,9 +694,15 @@ Các khóa cần trả về:
 - "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
 - "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Chỉ ghi "right_y_axis_tickers" khi thật sự có trục tung phải.
-- "annotation_type": "annotated" hoặc "unannotated".
-  - "annotated": giá trị số được in trực tiếp trên biểu đồ.
-  - "unannotated": không in giá trị số.
+- "annotation_type": "annotated" hoặc "unannotated". Chỉ xét GIÁ TRỊ DỮ LIỆU của từng phần tử (cột, điểm, miếng, múi, ô...).
+  - "annotated": phần lớn hoặc tất cả phần tử dữ liệu có giá trị số của chính nó in ngay trên hoặc cạnh phần tử đó (nhãn trên cột, trên miếng, trên ô, trên điểm...).
+  - "unannotated": các phần tử dữ liệu không có giá trị số riêng; muốn biết giá trị phải đọc ước lượng theo trục, lưới, độ lớn hình học hoặc màu.
+  - KHÔNG tính các số sau (đây không phải giá trị dữ liệu của phần tử):
+    - số trên trục hoặc đường lưới;
+    - số trong chú giải hoặc thang màu;
+    - số trong tiêu đề, chú thích, nguồn;
+    - số tổng đặt riêng;
+    - số là tên của hạng mục (ví dụ năm, nhóm tuổi).
 - "visual_description": tóm tắt ngắn gọn cấu trúc trực quan của biểu đồ.
 
 Quy tắc định dạng đầu ra:
