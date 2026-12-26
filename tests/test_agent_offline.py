@@ -277,54 +277,79 @@ def test_split_classification_config_reaches_orchestrator() -> None:
 
 
 # ----------------------------------------------------------------------------------------------
-# Lượt phân biệt area <-> bar_stacked
+# Lượt phân loại lại area / bar bằng cây quyết định (tên cờ: disambiguate_area_stacked)
 # ----------------------------------------------------------------------------------------------
 def _disamb_orch(replies: list[str], split: bool = False, enabled: bool = True):
-    """Orchestrator bật lượt phân biệt area/bar_stacked + MLLM giả."""
+    """Orchestrator bật lượt phân loại lại area/bar + MLLM giả."""
     from src.agent.orchestrator import ChartOrchestrator
 
     mllm = ScriptedMLLM(replies)
     return ChartOrchestrator(mllm, lang="vi", split_classification=split, disambiguate_area_stacked=enabled), mllm
 
 
-def test_disambiguate_flips_stacked_to_area_single_call_mode() -> None:
-    """Đường một lượt: metadata ghi bar_stacked, lượt phân biệt thấy vùng liền + biên xiên -> đổi thành area."""
+def _recheck(label: str, evidence: str = "Quan sát.") -> str:
+    """Phản hồi giả của lượt phân loại lại."""
+    return f'{{"chart_type_evidence": "{evidence}", "chart_type": "{label}"}}'
+
+
+def test_recheck_prompt_is_a_text_only_decision_tree() -> None:
+    """Prompt là văn bản thuần (không ảnh trong ví dụ), có đủ 3 nút và 4 nhãn của cây."""
+    from src.prompts.metadata_prompt import BAR_AREA_LABELS, build_area_stacked_prompt
+
+    for lang in ("vi", "en"):
+        prompt = build_area_stacked_prompt(lang)
+        assert all(f"N{i}." in prompt for i in (1, 2, 3))
+        assert all(f'"{label}"' in prompt for label in BAR_AREA_LABELS)
+        assert "chart_type_evidence" in prompt
+
+
+def test_recheck_flips_stacked_to_area_and_replaces_evidence_single_call_mode() -> None:
+    """Đường một lượt: lượt chính ghi bar_stacked, lượt phân loại lại ghi area + evidence mới -> metadata dùng cả hai."""
     from src.agent.trace import TraceRecorder
 
     orch, mllm = _disamb_orch([
-        '{"chart_type": "bar_stacked", "annotation_type": "unannotated", "title": "GDP"}',
-        '{"continuous": true, "slanted": true, "chart_type": "area"}',
+        '{"chart_type_evidence": "Cột chồng.", "chart_type": "bar_stacked", "annotation_type": "unannotated", "title": "GDP"}',
+        _recheck("area", "Các lớp liền sát nhau, không có khe nền."),
     ])
     trace = TraceRecorder("t", None, echo=False)
     meta = orch.extract_metadata(IMG, trace)
     assert len(mllm.calls) == 2
     prompt = mllm.calls[1][0].text
-    assert "area" in prompt and "bar_stacked" in prompt and "continuous" in prompt and len(mllm.calls[1][0].images) == 1
+    assert "N1." in prompt and "bar_stacked" in prompt and len(mllm.calls[1][0].images) == 1
     assert meta["chart_type_canonical"] == "area" and meta["chart_family"] == "area" and meta["title"] == "GDP"
+    assert meta["chart_type_evidence"] == "Các lớp liền sát nhau, không có khe nền."
     assert [c["purpose"] for c in trace.data["mllm_calls"]] == ["metadata", "disambiguate"]
     stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
     assert stage["disambiguation"]["from"] == "bar_stacked" and stage["disambiguation"]["to"] == "area"
     assert stage["disambiguation"]["changed"] is True
 
 
-def test_disambiguate_keeps_label_when_second_look_agrees() -> None:
-    """Lượt phân biệt đồng ý với nhãn cũ: nhãn giữ nguyên chuỗi model ghi, trace ghi changed=False."""
+def test_recheck_keeps_label_but_takes_new_evidence_when_it_agrees() -> None:
+    """Đồng ý với nhãn cũ: giữ nguyên chuỗi nhãn model ghi, evidence lấy từ lượt phân loại lại, changed=False."""
     from src.agent.trace import TraceRecorder
 
-    orch, mllm = _disamb_orch(['{"chart_type": "area", "annotation_type": "annotated"}',
-                               '{"continuous": true, "slanted": true, "chart_type": "area"}'])
+    orch, mllm = _disamb_orch(['{"chart_type_evidence": "Cũ.", "chart_type": "area", "annotation_type": "annotated"}',
+                               _recheck("area", "Mới.")])
     trace = TraceRecorder("t", None, echo=False)
     meta = orch.extract_metadata(IMG, trace)
     assert len(mllm.calls) == 2 and meta["chart_type"] == "area" and meta["chart_type_canonical"] == "area"
+    assert meta["chart_type_evidence"] == "Mới."
     stage = next(s for s in trace.data["stages"] if s["name"] == "metadata")
     assert stage["disambiguation"]["changed"] is False
 
 
-def test_disambiguate_split_mode_fixes_label_before_metadata_prompt() -> None:
-    """Tách lời gọi: classify -> phân biệt -> metadata; prompt metadata lượt 3 đã nhận nhãn đã sửa."""
+def test_recheck_has_no_code_rule_model_may_change_any_bar_area_label() -> None:
+    """Không có luật một chiều trong code: model đổi area -> bar_stacked, bar_vertical -> area, bar_horizontal -> bar_vertical."""
+    for first, second in (("area", "bar_stacked"), ("bar_vertical", "area"), ("bar_horizontal", "bar_vertical")):
+        orch, mllm = _disamb_orch([f'{{"chart_type": "{first}", "annotation_type": "annotated"}}', _recheck(second)])
+        assert orch.extract_metadata(IMG)["chart_type_canonical"] == second and len(mllm.calls) == 2, (first, second)
+
+
+def test_recheck_split_mode_fixes_label_before_metadata_prompt() -> None:
+    """Tách lời gọi: classify -> phân loại lại -> metadata; prompt metadata lượt 3 đã nhận nhãn đã sửa, evidence vào metadata."""
     orch, mllm = _disamb_orch([
         '{"chart_type": "bar_stacked", "annotation_type": "annotated"}',
-        '{"continuous": true, "slanted": false, "chart_type": "area"}',
+        _recheck("area", "Liền mạch."),
         '{"title": "Cơ cấu GDP", "legend": ["A", "B", "C"]}',
     ], split=True)
     meta = orch.extract_metadata(IMG)
@@ -332,42 +357,33 @@ def test_disambiguate_split_mode_fixes_label_before_metadata_prompt() -> None:
     third = mllm.calls[2][0].text
     assert "area" in third and "bar_stacked" not in third and "KHÔNG ghi lại" in third
     assert meta["chart_type_canonical"] == "area" and meta["annotation_type"] == "annotated" and meta["title"] == "Cơ cấu GDP"
+    assert meta["chart_type_evidence"] == "Liền mạch."
 
 
-def test_disambiguate_only_runs_for_area_or_stacked_and_when_enabled() -> None:
-    """Loại khác không tốn thêm lượt gọi; cờ tắt thì cả area lẫn bar_stacked cũng không."""
+def test_recheck_only_runs_for_area_or_bar_labels_and_when_enabled() -> None:
+    """Loại khác không tốn thêm lượt gọi; cờ tắt thì cả area lẫn bar cũng không."""
     orch, mllm = _disamb_orch(['{"chart_type": "pie", "annotation_type": "annotated"}'])
     orch.extract_metadata(IMG)
     assert len(mllm.calls) == 1
-    for ct in ("area", "stacked bar chart"):
+    for ct in ("area", "stacked bar chart", "bar_vertical", "bar_horizontal"):
         orch, mllm = _disamb_orch([f'{{"chart_type": "{ct}", "annotation_type": "annotated"}}'], enabled=False)
         meta = orch.extract_metadata(IMG)
         assert len(mllm.calls) == 1 and orch.disambiguate_area_stacked is False
         assert "disambiguation" not in meta  # không rò khóa lạ vào metadata
 
 
-def test_disambiguate_bar_vertical_only_switches_to_area() -> None:
-    """Nhãn cũ bar_vertical cũng kích hoạt lượt phân biệt, nhưng chỉ nhận kết quả area (không đổi sang bar_stacked)."""
-    orch, mllm = _disamb_orch(['{"chart_type": "bar_vertical", "annotation_type": "annotated"}',
-                               '{"continuous": true, "slanted": true, "chart_type": "area"}'])
-    assert orch.extract_metadata(IMG)["chart_type_canonical"] == "area" and len(mllm.calls) == 2
-    orch, mllm = _disamb_orch(['{"chart_type": "bar_vertical", "annotation_type": "annotated"}',
-                               '{"continuous": false, "slanted": false, "chart_type": "bar_stacked"}'])
-    meta = orch.extract_metadata(IMG)
-    assert meta["chart_type_canonical"] == "bar_vertical" and len(mllm.calls) == 2  # có hỏi nhưng giữ nguyên nhãn
-    orch, mllm = _disamb_orch(['{"chart_type": "bar_vertical", "annotation_type": "annotated"}'], enabled=False)
-    assert orch.extract_metadata(IMG)["chart_type_canonical"] == "bar_vertical" and len(mllm.calls) == 1
-
-
-def test_disambiguate_unusable_reply_or_error_keeps_label() -> None:
-    """Phản hồi không hiểu được, hoặc lỗi gọi model: giữ nhãn cũ, mẫu không bị mất."""
+def test_recheck_unusable_reply_or_error_keeps_label_and_evidence() -> None:
+    """Phản hồi không hiểu được, nhãn ngoài tập, hoặc lỗi gọi model: giữ nhãn và evidence cũ, mẫu không bị mất."""
     from src.agent.trace import TraceRecorder
 
-    orch, _ = _disamb_orch(['{"chart_type": "bar_stacked", "annotation_type": "annotated"}', "Tôi không chắc."])
-    assert orch.extract_metadata(IMG)["chart_type_canonical"] == "bar_stacked"
-    orch, _ = _disamb_orch(['{"chart_type": "bar_stacked", "annotation_type": "annotated"}', '{"chart_type": "pie"}'])
-    assert orch.extract_metadata(IMG)["chart_type_canonical"] == "bar_stacked"  # nhãn ngoài cặp bị bỏ qua
-    orch, mllm = _disamb_orch(['{"chart_type": "bar_stacked", "annotation_type": "annotated"}'])  # hết kịch bản -> lỗi
+    first = '{"chart_type_evidence": "Cũ.", "chart_type": "bar_stacked", "annotation_type": "annotated"}'
+    orch, _ = _disamb_orch([first, "Tôi không chắc."])
+    meta = orch.extract_metadata(IMG)
+    assert meta["chart_type_canonical"] == "bar_stacked" and meta["chart_type_evidence"] == "Cũ."
+    orch, _ = _disamb_orch([first, _recheck("pie", "Tròn.")])  # nhãn ngoài tập: bỏ cả evidence đi kèm
+    meta = orch.extract_metadata(IMG)
+    assert meta["chart_type_canonical"] == "bar_stacked" and meta["chart_type_evidence"] == "Cũ."
+    orch, mllm = _disamb_orch([first])  # hết kịch bản -> lỗi
     trace = TraceRecorder("t", None, echo=False)
     meta = orch.extract_metadata(IMG, trace)
     assert meta["chart_type_canonical"] == "bar_stacked"
@@ -375,14 +391,12 @@ def test_disambiguate_unusable_reply_or_error_keeps_label() -> None:
     assert "error" in stage["disambiguation"] and stage["disambiguation"]["changed"] is False
 
 
-def test_disambiguate_derives_label_from_answers_when_json_truncated() -> None:
-    """JSON bị cắt trước khóa chart_type nhưng hai câu trả lời đã có: suy ra nhãn (liền mạch hoặc xiên -> area)."""
+def test_recheck_salvages_label_from_truncated_json() -> None:
+    """JSON bị cắt sau khóa chart_type (thiếu dấu đóng): vẫn lấy được nhãn và evidence đã viết xong."""
     orch, _ = _disamb_orch(['{"chart_type": "bar_stacked", "annotation_type": "annotated"}',
-                            '{"continuous": true, "slanted": false, "chart_ty'])
-    assert orch.extract_metadata(IMG)["chart_type_canonical"] == "area"
-    orch, _ = _disamb_orch(['{"chart_type": "area", "annotation_type": "annotated"}',
-                            '{"continuous": false, "slanted": false, "chart_ty'])
-    assert orch.extract_metadata(IMG)["chart_type_canonical"] == "bar_stacked"
+                            '{"chart_type_evidence": "Liền mạch.", "chart_type": "area"'])
+    meta = orch.extract_metadata(IMG)
+    assert meta["chart_type_canonical"] == "area" and meta["chart_type_evidence"] == "Liền mạch."
 
 
 def test_disambiguate_config_reaches_orchestrator() -> None:

@@ -9,9 +9,9 @@ Bổ sung của đồ án:
   thêm `chart_type_canonical` / `chart_family` (src/prompts/chart_types.py) để chọn ICL/tool.
 - Bộ phân loại câu hỏi theo luật (`question_classifier: rule`) để tiết kiệm một lượt gọi MLLM; mặc định
   dùng MLLM như paper, nếu phản hồi không phân tích được thì lùi về luật.
-- Lượt phân biệt area <-> bar_stacked (`disambiguate_area_stacked`, opt-in): miền chồng 100% ít mốc hay bị phân loại
-  thành cột chồng hoặc cột đứng; khi lượt phân loại chính trả area, bar_stacked hoặc bar_vertical thì gọi thêm MỘT lượt
-  ngắn chỉ chọn giữa area và bar_stacked (nhãn cũ bar_vertical chỉ được đổi thành area).
+- Lượt phân loại lại area / bar (`disambiguate_area_stacked`, opt-in): miền chồng hay bị ghi thành cột; khi lượt phân loại
+  chính trả area, bar_stacked, bar_vertical hoặc bar_horizontal thì gọi thêm MỘT lượt: model đi theo cây câu hỏi nông (prompt
+  văn bản, không kèm ví dụ ảnh) rồi tự ghi lại `chart_type_evidence` + `chart_type`. Code không áp luật đổi nhãn nào.
 - Hai lượt metadata (`two_step_metadata`): lượt 1 đọc tiêu đề/chú giải/trục, lượt 2 phân loại biểu đồ và ký hiệu số,
   kèm kết quả lượt 1 nếu lượt 1 đọc trọn vẹn.
 - JSON bị cắt (vd model lặp mốc trục đến hết token): giữ mọi khóa đã viết xong.
@@ -50,7 +50,7 @@ from src.prompts.answer_parsing import (
     salvage_json_string_fields,
 )
 from src.prompts.chart_types import canonicalize_chart_type, chart_family
-from src.prompts.metadata_prompt import AREA_STACKED_LABELS, METADATA_DEFAULTS
+from src.prompts.metadata_prompt import BAR_AREA_LABELS, METADATA_DEFAULTS
 
 _LIST_KEYS = (
     "legend", "highlevel_legend_categories", "finegrained_legend_subcategories",
@@ -66,10 +66,6 @@ _AXIS_KEYS = ("x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "x_axi
 # Luật ghi đè kết quả model sau khi đọc metadata (đang TẮT: mọi quyết định lấy từ câu trả lời của model):
 # xóa trục phải khi has_right_y_axis = false; đổi loại cột thành combination khi đọc được hai trục tung.
 USE_POSTPROCESS_RULES = False
-
-# Nhãn kích hoạt lượt phân biệt area <-> bar_stacked (cờ `disambiguate_area_stacked`): ngoài hai nhãn của cặp, còn có
-# bar_vertical vì miền chồng 100% ít mốc hay bị ghi thành cột đứng. Loại khác không tốn thêm lời gọi.
-_DISAMBIGUATE_TRIGGERS = (*AREA_STACKED_LABELS, "bar_vertical")
 
 # Luật phân loại câu hỏi (EN + VI). Qualitative: hỏi tên/đối tượng/màu/xu hướng; numeric: hỏi số lượng/giá
 # trị.
@@ -145,20 +141,6 @@ def rule_classify_question(query: str) -> str:
     if any(re.search(p, q) for p in _QUALITATIVE_PATTERNS):
         return "qualitative"
     return "numeric"
-
-
-def _salvage_bool(text: str, key: str) -> bool | None:
-    """Vớt giá trị true/false của một khóa từ JSON bị cắt giữa chừng.
-
-    Args:
-        text: Phản hồi thô.
-        key: Tên khóa.
-
-    Returns:
-        True/False nếu tìm thấy `"key": true|false`, ngược lại None.
-    """
-    m = re.search(rf'"{re.escape(key)}"\s*:\s*(true|false)', text or "", re.IGNORECASE)
-    return None if m is None else m.group(1).lower() == "true"
 
 
 def _as_str_list(value: Any) -> list[str]:
@@ -246,7 +228,7 @@ class ChartOrchestrator:
         split_classification: bool = False,
         classify_max_tokens: int = 96,
         disambiguate_area_stacked: bool = False,
-        disambiguate_max_tokens: int = 96,
+        disambiguate_max_tokens: int = 256,
         repair_rounds: int = 0,
         repair_max_tokens: int = 512,
         two_step_metadata: bool = False,
@@ -263,10 +245,11 @@ class ChartOrchestrator:
                 lượt 2 trích metadata còn lại với hai giá trị đã biết. Lượt 1 không dùng được thì lùi về một lượt
                 metadata đầy đủ như mặc định. Tắt = hành vi gốc (một lượt metadata).
             classify_max_tokens: Số token tối đa của lượt phân loại ngắn.
-            disambiguate_area_stacked: True = khi loại biểu đồ là area, bar_stacked hoặc bar_vertical, gọi thêm một lượt ngắn chỉ
-                chọn giữa area và bar_stacked (bar_vertical chỉ đổi được thành area) (xem `build_area_stacked_prompt`) và dùng kết quả đó. Lượt lỗi/không phân tích được thì
-                giữ nguyên nhãn cũ. Tắt (mặc định) = không thêm lượt gọi nào.
-            disambiguate_max_tokens: Số token tối đa của lượt phân biệt.
+            disambiguate_area_stacked: True = khi loại biểu đồ là area, bar_stacked, bar_vertical hoặc bar_horizontal, gọi
+                thêm một lượt phân loại lại theo cây quyết định (xem `build_area_stacked_prompt`); nhãn và evidence model ghi
+                ở lượt này thay cho kết quả cũ (nhãn nằm ngoài BAR_AREA_LABELS, lỗi hay JSON không hiểu được thì giữ nguyên).
+                Tắt (mặc định) = không thêm lượt gọi nào.
+            disambiguate_max_tokens: Số token tối đa của lượt phân loại lại (đủ cho một câu evidence + nhãn).
             repair_rounds: Số vòng hỏi lại thông tin trục tối đa trong `repair_axes` (0 = tắt).
             repair_max_tokens: Số token tối đa của mỗi lượt hỏi lại.
             two_step_metadata: True = hai lượt: đọc thông tin in trên ảnh, rồi phân loại (xem `_extract_two_step`).
@@ -304,6 +287,8 @@ class ChartOrchestrator:
             known, split_info = self._classify(img, trace)
             if known is not None:  # sửa nhãn TRƯỚC lượt 2 để prompt metadata nhận đúng loại
                 known["chart_type"], disamb = self._disambiguate_area_stacked(img, known["chart_type"], trace)
+                if disamb and disamb.get("evidence"):
+                    known["chart_type_evidence"] = disamb["evidence"]
         steps: dict[str, Any] = {}
         if self.two_step_metadata and not self.split_classification:
             parsed, json_ok, salvaged, steps = self._extract_two_step(img, trace)
@@ -323,8 +308,12 @@ class ChartOrchestrator:
                 parsed = {**(parsed or {}), "chart_type": retry["chart_type"]}
         if disamb is None:  # đường một lượt (hoặc lượt 1 tách lời gọi không dùng được): sửa nhãn trên kết quả cuối
             fixed, disamb = self._disambiguate_area_stacked(img, str((parsed or {}).get("chart_type") or ""), trace)
-            if disamb is not None and disamb["changed"]:
-                parsed = {**(parsed or {}), "chart_type": fixed}
+            if disamb is not None:
+                parsed = dict(parsed or {})
+                if disamb["changed"]:
+                    parsed["chart_type"] = fixed
+                if disamb.get("evidence"):  # evidence và nhãn cùng đến từ lượt phân loại lại
+                    parsed["chart_type_evidence"] = disamb["evidence"]
         metadata = normalize_metadata(parsed)
         type_rule: dict[str, str] | None = None
         if USE_POSTPROCESS_RULES and is_misread_combination(metadata, self.lang):  # hai trục tung mà vẫn ghi loại cột
@@ -513,10 +502,10 @@ class ChartOrchestrator:
     def _disambiguate_area_stacked(
         self, img: Image.Image, chart_type: str, trace: TraceRecorder | None
     ) -> tuple[str, dict[str, Any] | None]:
-        """Lượt phân biệt area <-> bar_stacked: chỉ chạy khi cờ bật và nhãn hiện tại là area, bar_stacked hoặc bar_vertical.
+        """Lượt phân loại lại area / bar bằng cây quyết định (tên hàm giữ cho tương thích với cờ cấu hình).
 
-        Với bar_vertical (hay bị nhầm từ miền chồng 100%), chỉ đổi khi lượt này kết luận "area"; kết luận "bar_stacked"
-        bị bỏ qua vì không có cơ sở tách cột nhóm khỏi cột chồng.
+        Chỉ chạy khi cờ bật và nhãn hiện tại thuộc `BAR_AREA_LABELS`. Model tự ghi `chart_type_evidence` + `chart_type`;
+        code chỉ kiểm nhãn trả về có thuộc `BAR_AREA_LABELS` không, không áp luật đổi nhãn nào.
 
         Args:
             img: Ảnh biểu đồ (đã thu nhỏ).
@@ -524,31 +513,32 @@ class ChartOrchestrator:
             trace: Bộ ghi vết.
 
         Returns:
-            (nhãn, info). Nhãn là khóa chuẩn mới nếu lượt phân biệt đổi nhãn, ngược lại giữ nguyên `chart_type`.
-            `info` = None nếu không chạy lượt này; ngược lại {"from", "to", "changed", "raw", "error"?} để ghi trace.
+            (nhãn, info). Nhãn là khóa chuẩn mới nếu model đổi nhãn, ngược lại giữ nguyên `chart_type`.
+            `info` = None nếu không chạy lượt này; ngược lại {"from", "to", "changed", "raw", "evidence", "error"?}.
+            `evidence` chỉ có khi nhãn trả về hợp lệ (evidence đi kèm một nhãn không dùng được thì bỏ).
             Lỗi gọi model hay phản hồi không hiểu được thì giữ nguyên nhãn (lượt phụ không được làm hỏng cả mẫu).
         """
         current = canonicalize_chart_type(chart_type)
         prompt = self.prompts.area_vs_stacked
-        if not self.disambiguate_area_stacked or not prompt or current not in _DISAMBIGUATE_TRIGGERS:
+        if not self.disambiguate_area_stacked or not prompt or current not in BAR_AREA_LABELS:
             return chart_type, None
-        info: dict[str, Any] = {"from": current, "to": current, "changed": False, "raw": ""}
+        info: dict[str, Any] = {"from": current, "to": current, "changed": False, "raw": "", "evidence": ""}
         try:
             resp = traced_generate(self.mllm, [MultimodalMessage(role="user", text=prompt, images=[img])],
                                    purpose="disambiguate", trace=trace, max_tokens=self.disambiguate_max_tokens)
         except Exception as exc:  # noqa: BLE001 - lượt phụ không được làm hỏng cả mẫu
             info["error"] = f"{type(exc).__name__}: {exc}"[:200]
             return chart_type, info
-        info["raw"] = resp[:300]
-        obj = parse_json_object(resp) or {}
+        info["raw"] = resp[:600]
+        obj = parse_json_object(resp)
+        if not obj or not obj.get("chart_type"):  # JSON bị cắt: giữ các khóa đã viết xong
+            obj = {**salvage_json_object(resp), **(obj or {})}
         picked = canonicalize_chart_type(obj.get("chart_type")) if obj.get("chart_type") else ""
-        if picked not in AREA_STACKED_LABELS:  # thiếu nhãn (JSON bị cắt): suy từ hai câu trả lời đã ghi
-            cont = obj.get("continuous") if isinstance(obj.get("continuous"), bool) else _salvage_bool(resp, "continuous")
-            slant = obj.get("slanted") if isinstance(obj.get("slanted"), bool) else _salvage_bool(resp, "slanted")
-            if cont is not None and slant is not None:
-                picked = "area" if (cont or slant) else "bar_stacked"
-        # Nhãn cũ bar_vertical: lượt này không tách được cột nhóm khỏi cột chồng, nên chỉ nhận kết quả "area"
-        if picked in AREA_STACKED_LABELS and picked != current and (current != "bar_vertical" or picked == "area"):
+        if picked not in BAR_AREA_LABELS:
+            _note(trace, f"Không dùng kết quả lượt phân loại lại (nhãn {obj.get('chart_type')!r} không hợp lệ): giữ {current}.", parsed=obj)
+            return chart_type, info
+        info["evidence"] = str(obj.get("chart_type_evidence") or "").strip()
+        if picked != current:
             info.update(to=picked, changed=True)
             _note(trace, f"Đổi loại biểu đồ: {current} -> {picked}.", parsed=obj)
             return picked, info

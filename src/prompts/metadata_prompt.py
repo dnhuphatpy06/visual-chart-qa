@@ -11,8 +11,8 @@
 - `build_classification_prompt` + `build_metadata_given_class_prompt`: chế độ TÁCH LỜI GỌI (opt-in,
   `agent.split_classification`): lượt 1 chỉ hỏi `chart_type` + `annotation_type` (JSON rất ngắn), lượt 2 trích
   phần metadata còn lại với hai giá trị đã biết (không còn phải ghi lại hai khóa đó).
-- `build_area_stacked_prompt`: lượt phân biệt area <-> bar_stacked (opt-in, `agent.disambiguate_area_stacked`), chỉ gọi khi
-  lượt phân loại chính trả một trong hai nhãn này.
+- `build_area_stacked_prompt`: lượt phân loại lại area / bar bằng cây quyết định (opt-in, `agent.disambiguate_area_stacked`),
+  chỉ gọi khi lượt phân loại chính trả area hoặc một loại cột/thanh; model ghi lại `chart_type_evidence` + `chart_type`.
 - `build_axis_repair_prompt`: lượt hỏi lại riêng thông tin trục khi metadata thiếu/mâu thuẫn (opt-in,
   `agent.metadata_repair_rounds`, luật ở src/agent/metadata_check.py).
 - `render_evidence_examples(lang)`: few-shot cho `chart_type_evidence`, chỉ nối khi `with_vocabulary=True` và cờ
@@ -467,50 +467,90 @@ def build_classification_prompt(lang: str = "en", with_vocabulary: bool = True) 
 
 
 # ----------------------------------------------------------------------------------------------
-# Lượt phân biệt area <-> bar_stacked (opt-in, `agent.disambiguate_area_stacked`)
+# Lượt PHÂN LOẠI LẠI area / bar bằng cây quyết định (opt-in, `agent.disambiguate_area_stacked`; tên cờ giữ nguyên)
 # ----------------------------------------------------------------------------------------------
-# Lý do: miền chồng 100% ít mốc (3-7 mốc, biên giữa các lớp gần phẳng) trông như các dải ngang của cột chồng, nên lượt
-# phân loại 17 nhãn hay ghi bar_stacked. Lượt này chỉ hỏi chọn 1 trong 2 nhãn và buộc model trả lời hai câu hỏi hình dạng
-# (JSON "continuous", "slanted") TRƯỚC khi chọn nhãn: tự thân là một chuỗi suy luận ngắn, dễ hơn chọn 1 trong 17 nhãn.
-AREA_STACKED_LABELS: tuple[str, str] = ("area", "bar_stacked")
+# Lý do: lượt phân loại 17 nhãn hay ghi miền chồng (area) thành cột, vì trục hoành nhiều mốc và các lớp màu chồng trông
+# như cột chồng. Lượt này chỉ chạy khi nhãn đã chọn là area hoặc một loại cột/thanh; model đi theo MỘT cây câu hỏi nông
+# (3 tầng) rồi tự ghi lại `chart_type_evidence` + `chart_type`. Code không áp luật nào lên nhãn trả về (chỉ kiểm nhãn
+# thuộc BAR_AREA_LABELS). Ví dụ trong prompt chỉ là văn bản (không kèm ảnh).
+# Điều kiện của cây chọn theo cấu trúc, không theo chủ đề: khe nền giữa các khối (N1), cạnh dọc thẳng đứng bên trong
+# mảng màu (N2), hướng khối và đoạn màu nối tiếp (N3). Cố ý KHÔNG dùng "ranh giới nghiêng" (miền chồng 100% có thể có
+# ranh giới phẳng), "ít nhất 2 cột" hay "trục 0-100%" vì các tín hiệu đó không phân biệt được area với cột.
+BAR_AREA_LABELS: tuple[str, ...] = ("area", "bar_stacked", "bar_vertical", "bar_horizontal")
 
-_AREA_STACKED_PROMPT_VI = """Hướng dẫn:
-Ảnh là biểu đồ có các phần tử tô màu (cột, hoặc các lớp màu xếp chồng lên nhau). Chỉ cần phân biệt hai khả năng:
-- "area": biểu đồ miền chồng.
-- "bar_stacked": biểu đồ cột chồng.
-Nhìn HÌNH DẠNG, trả lời hai câu hỏi (true/false) rồi chọn nhãn:
-1. "continuous": giữa hai mốc liền nhau trên trục hoành, vùng màu có LIỀN MẠCH, không có khe trắng (nền) xen giữa các mốc không? Trục hoành chỉ ghi vài mốc (vd 2020, 2021, 2022, 2023) mà vùng màu vẫn trải liền qua khoảng giữa các mốc thì là true. Với cột chồng ngang, khe trắng nằm giữa các thanh theo chiều dọc.
-2. "slanted": ranh giới giữa các lớp màu có đoạn XIÊN (gấp khúc hoặc cong) nối từ mốc này sang mốc kế tiếp không? Cột chồng thì ranh giới giữa các đoạn luôn nằm NGANG và chỉ nằm trong từng cột riêng.
-Chọn nhãn:
-- "continuous" là true hoặc "slanted" là true: "area".
-- Cả hai đều false (các khối chữ nhật riêng, có khe trắng, ranh giới ngang): "bar_stacked".
-Chỉ xuất một đối tượng JSON, đúng dạng {"continuous": true hoặc false, "slanted": true hoặc false, "chart_type": "area" hoặc "bar_stacked"}.
+_BAR_AREA_RECHECK_VI = """Hướng dẫn:
+Ảnh là biểu đồ miền hoặc biểu đồ cột/thanh. Hãy đi theo cây câu hỏi dưới đây. Mỗi câu chỉ trả lời bằng điều NHÌN THẤY trên ảnh này (không dựa vào tiêu đề hay chủ đề), rồi chốt nhãn.
+
+N1. Giữa hai phần tử dữ liệu kề nhau, sát trục hoành (hoặc sát trục tung nếu thanh nằm ngang) có khoảng nền xen vào không? Hình nối, mũi tên, chú thích giữa các khối không tính là phần tử dữ liệu. Chỉ cần có khe ở ÍT NHẤT MỘT chỗ (ví dụ giữa các nhóm cột) là trả lời CÓ.
+- KHÔNG (các phần tử liền sát nhau): sang N2.
+- CÓ (các khối rời nhau): sang N3.
+
+N2. Bên trong mảng màu có cạnh DỌC thẳng đứng giữa hai khối kề nhau (đỉnh dạng bậc thang) không?
+- KHÔNG: mảng màu chạy liền từ mép trái đến mép phải, ranh giới giữa các lớp nối các mốc (nghiêng hoặc ngang): "area". Vẫn là area khi trục tung chạy 0-100%, khi chỉ có vài mốc, hoặc khi ranh giới gần như phẳng.
+- CÓ: các khối sát nhau với đỉnh bậc thang (như histogram): "bar_vertical" nếu khối mọc lên từ trục hoành, "bar_horizontal" nếu khối kéo ngang từ trục tung.
+
+N3. Khối mọc lên từ trục hoành (đứng) hay kéo ngang từ trục tung (ngang)? Mỗi hạng mục có MỘT khối được chia thành các đoạn màu nối tiếp (đầu đoạn này là cuối đoạn kia) không?
+- CÓ: "bar_stacked" (đứng hoặc ngang, kể cả chồng 100%).
+- KHÔNG (chỉ một khối, hoặc nhiều khối đứng cạnh nhau mà mỗi khối bắt đầu từ trục): "bar_vertical" nếu đứng, "bar_horizontal" nếu ngang.
+
+Ví dụ minh họa cách đi theo cây (là các biểu đồ KHÁC, chỉ để học cách trả lời):
+1. Quan sát: mảng màu bốn lớp liền từ trục tung đến mép phải, giữa hai mốc năm không có khe nền, bên trong không có cạnh dọc. Đường đi: N1 không, N2 không.
+{"chart_type_evidence": "Các lớp màu liền sát nhau qua cả khoảng giữa các mốc năm, không có khe nền và không có cạnh dọc thẳng đứng bên trong vùng màu.", "chart_type": "area"}
+2. Quan sát: mỗi năm có một cột đứng riêng, giữa các cột có khe nền; mỗi cột chia thành các đoạn màu nối tiếp, ranh giới đoạn nằm ngang. Đường đi: N1 có, N3 đứng và một khối chia đoạn nối tiếp.
+{"chart_type_evidence": "Các cột đứng tách nhau bằng khe nền, mỗi cột chia thành các đoạn màu nối tiếp nhau theo chiều dọc.", "chart_type": "bar_stacked"}
+3. Quan sát: mỗi quý có một thanh nằm ngang riêng, có khe nền giữa các thanh; mỗi thanh chia thành các đoạn màu nối tiếp theo chiều ngang. Đường đi: N1 có, N3 ngang và một khối chia đoạn nối tiếp.
+{"chart_type_evidence": "Các thanh ngang tách nhau bằng khe nền, mỗi thanh chia thành các đoạn màu nối tiếp nhau theo chiều ngang.", "chart_type": "bar_stacked"}
+4. Quan sát: các cột đứng mọc từ trục hoành; trong mỗi khu vực, ba cột khác màu đứng cạnh nhau, giữa các khu vực có khe nền. Đường đi: N1 có, N3 đứng, không chia đoạn.
+{"chart_type_evidence": "Các cột đứng mọc từ trục hoành, các cột khác màu đứng cạnh nhau thành nhóm, không chồng lên nhau và không chia đoạn; giữa các nhóm có khe nền.", "chart_type": "bar_vertical"}
+5. Quan sát: các thanh nằm ngang xuất phát từ trục tung; mỗi khu vực có một nhóm thanh khác màu xếp cạnh nhau theo chiều dọc, giữa các nhóm có khe nền. Đường đi: N1 có, N3 ngang, không chia đoạn.
+{"chart_type_evidence": "Các thanh ngang xuất phát từ trục tung, mỗi nhóm có các thanh khác màu xếp cạnh nhau, không chồng lên nhau và không chia đoạn; giữa các nhóm có khe nền.", "chart_type": "bar_horizontal"}
+
+Bây giờ làm với ảnh được gửi. Ghi "chart_type_evidence" TRƯỚC: MỘT câu (tối đa 40 từ) nêu câu trả lời quan sát ở các nút đã đi qua. Sau đó chọn "chart_type", đúng một trong "area", "bar_stacked", "bar_vertical", "bar_horizontal".
+Chỉ xuất một đối tượng JSON, đúng dạng {"chart_type_evidence": "...", "chart_type": "..."}.
 """
 
-_AREA_STACKED_PROMPT_EN = """Instruction:
-The image is a chart with colored data elements (bars, or several stacked colored layers). You only need to tell two possibilities apart:
-- "area": a stacked area chart.
-- "bar_stacked": a stacked bar chart.
-Look at the SHAPE, answer two questions (true/false), then choose the label:
-1. "continuous": between two consecutive ticks of the horizontal axis, is the colored region CONTINUOUS, with no white (background) gap between ticks? The axis may label only a few ticks (e.g. 2020, 2021, 2022, 2023) and the region still runs continuously between them: that is true. For horizontal stacked bars, the gaps lie between the bars vertically.
-2. "slanted": do the boundaries between layers have SLANTED segments (polyline or curve) joining one tick to the next? In a stacked bar chart the boundaries between segments are always HORIZONTAL and stay inside each separate bar.
-Choose the label:
-- "continuous" is true or "slanted" is true: "area".
-- Both false (separate rectangles, white gaps, horizontal boundaries): "bar_stacked".
-Output only one JSON object, exactly {"continuous": true or false, "slanted": true or false, "chart_type": "area" or "bar_stacked"}.
+_BAR_AREA_RECHECK_EN = """Instruction:
+The image is an area chart or a bar/column chart. Follow the question tree below. Answer each question only with what you SEE in this image (not from the title or topic), then pick the label.
+
+N1. Between two neighbouring data elements, right next to the horizontal axis (or the vertical axis if the bars are horizontal), is there background space? Connectors, arrows and notes between blocks are not data elements. A gap in AT LEAST ONE place (e.g. between groups of columns) means YES.
+- NO (the elements touch each other): go to N2.
+- YES (separate blocks): go to N3.
+
+N2. Inside the coloured mass, is there a VERTICAL straight edge between two neighbouring blocks (a staircase top)?
+- NO: the coloured mass runs continuously from the left edge to the right edge, the boundaries between layers join the ticks (sloped or flat): "area". It is still area when the y axis runs 0-100%, with only a few ticks, or when the boundaries are almost flat.
+- YES: blocks touch each other with a staircase top (like a histogram): "bar_vertical" if the blocks rise from the horizontal axis, "bar_horizontal" if they extend sideways from the vertical axis.
+
+N3. Do the blocks rise from the horizontal axis (vertical) or extend sideways from the vertical axis (horizontal)? Does each category have ONE block split into consecutive coloured segments (the start of one segment is the end of the previous one)?
+- YES: "bar_stacked" (vertical or horizontal, including 100% stacked).
+- NO (a single block, or several blocks side by side each starting at the axis): "bar_vertical" if vertical, "bar_horizontal" if horizontal.
+
+Examples showing how to walk the tree (they describe OTHER charts, only to learn how to answer):
+1. Seen: a four-layer coloured mass runs from the y axis to the right edge, no background gap between two year ticks, no vertical edge inside. Path: N1 no, N2 no.
+{"chart_type_evidence": "The layers touch each other across the whole space between year ticks, with no background gap and no vertical straight edge inside the coloured area.", "chart_type": "area"}
+2. Seen: each year has its own vertical column with background gaps between columns; each column is split into consecutive coloured segments with horizontal boundaries. Path: N1 yes, N3 vertical and one block split into segments.
+{"chart_type_evidence": "Vertical columns are separated by background gaps, and each column is split into consecutive coloured segments stacked vertically.", "chart_type": "bar_stacked"}
+3. Seen: each quarter has its own horizontal bar with gaps between bars; each bar is split into consecutive coloured segments along the horizontal direction. Path: N1 yes, N3 horizontal and one block split into segments.
+{"chart_type_evidence": "Horizontal bars are separated by background gaps, and each bar is split into consecutive coloured segments side by side.", "chart_type": "bar_stacked"}
+4. Seen: vertical columns rise from the x axis; in each region three columns of different colours stand side by side, with gaps between regions. Path: N1 yes, N3 vertical, not split.
+{"chart_type_evidence": "Vertical columns rise from the x axis, columns of different colours stand side by side in groups without overlapping or splitting; there are gaps between groups.", "chart_type": "bar_vertical"}
+5. Seen: horizontal bars start at the y axis; each region has a group of bars of different colours placed one under another, with gaps between groups. Path: N1 yes, N3 horizontal, not split.
+{"chart_type_evidence": "Horizontal bars start at the y axis, each group has bars of different colours placed side by side without overlapping or splitting; there are gaps between groups.", "chart_type": "bar_horizontal"}
+
+Now do the same for the attached image. Write "chart_type_evidence" FIRST: ONE sentence (at most 40 words) stating the answers observed at the nodes you passed. Then pick "chart_type", exactly one of "area", "bar_stacked", "bar_vertical", "bar_horizontal".
+Output only one JSON object, exactly {"chart_type_evidence": "...", "chart_type": "..."}.
 """
 
 
 def build_area_stacked_prompt(lang: str = "en") -> str:
-    """Dựng prompt lượt phân biệt area <-> bar_stacked.
+    """Dựng prompt lượt phân loại lại area / bar bằng cây quyết định (tên hàm giữ cho tương thích).
 
     Args:
         lang: "en" | "vi".
 
     Returns:
-        Prompt hoàn chỉnh (model trả JSON có khóa `continuous`, `slanted`, `chart_type`).
+        Prompt hoàn chỉnh (model trả JSON có khóa `chart_type_evidence`, `chart_type`).
     """
-    return _AREA_STACKED_PROMPT_VI if lang == "vi" else _AREA_STACKED_PROMPT_EN
+    return _BAR_AREA_RECHECK_VI if lang == "vi" else _BAR_AREA_RECHECK_EN
 
 
 # ----------------------------------------------------------------------------------------------
