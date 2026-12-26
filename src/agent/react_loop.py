@@ -217,6 +217,7 @@ class ReActLoop:
         n_tool_calls = n_tool_errors = n_exec_errors = 0
         last_reply = ""
         prev_code: str | None = None
+        repeat_streak = 0
         for step in range(self.max_steps):
             try:
                 reply_raw = traced_generate(
@@ -264,10 +265,13 @@ class ReActLoop:
             obs = self.protocol.observation(res, n_produced if not self.visual_feedback else len(send), self.visual_feedback)
             norm_code = _normalize_code(code)
             if prev_code is not None and norm_code == prev_code:
+                repeat_streak += 1
                 obs += (
                     "\nNote: You just executed the exact same code as the previous step. "
                     "Do NOT repeat it — either write different code (with print()/display()) or output your final answer now."
                 )
+            else:
+                repeat_streak = 0
             prev_code = norm_code
             saved_all = []
             if self.trace is not None:
@@ -287,6 +291,12 @@ class ReActLoop:
             )
             self._log_step(step_rec)
             self._add(messages, "user", obs, send, tag=f"step{step}_obs")
+            if repeat_streak >= 2:
+                # Lặp y hệt 3 bước liên tiếp -> dừng sớm tránh tốn thời gian & phình KV-cache gây OOM
+                if self.protocol.allow_fallback:
+                    return LoopResult(None, "fallback_requested", step + 1, "repeated_identical_code", reply,
+                                      n_tool_calls, n_tool_errors, exec_errors=n_exec_errors)
+                break
 
         # Hết số bước
         if self.on_max_steps == "force_answer":

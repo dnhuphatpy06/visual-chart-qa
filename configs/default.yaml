@@ -39,14 +39,15 @@ agent:
   use_few_shot_icl: true              # tắt = không chèn ví dụ ICL theo loại biểu đồ
   # Phân loại câu hỏi numeric/qualitative: "llm" (paper) hoặc "rule" (luật từ khóa, nhanh, không tốn lượt gọi)
   question_classifier: llm
-  # Định nghĩa tool đưa vào prompt: "full" (toàn bộ N.1.2) hoặc "relevant" (chỉ tool hợp loại biểu đồ + universal)
-  tool_definitions: full
+  # Định nghĩa tool đưa vào prompt: "relevant" (mặc định cho T4 16GB: tránh OOM SDPA O(L^2) ~4.1GB ở 6500 token)
+  # hoặc "full" (toàn bộ 16 tool N.1.2, phù hợp API / GPU >= 24GB).
+  tool_definitions: relevant
   include_chart_type_guide: true      # chèn mô tả loại biểu đồ (src/prompts/chart_types.py) vào prompt
   include_basic_tools: false          # thêm crop/zoom vào ChartAgent (không có trong paper)
   # --- Quản lý ngữ cảnh ảnh (T4 16GB không chứa nổi quá nhiều ảnh) ---
-  max_images_in_context: 3            # số ảnh trung gian gần nhất giữ lại trong lịch sử hội thoại
+  max_images_in_context: 2            # số ảnh trung gian gần nhất giữ lại trong lịch sử hội thoại
   max_images_per_step: 2              # số ảnh trung gian tối đa lấy từ 1 bước
-  intermediate_image_max_side: 896    # cạnh dài tối đa ảnh trung gian khi gửi cho MLLM
+  intermediate_image_max_side: 640    # cạnh dài tối đa ảnh trung gian khi gửi cho MLLM
   tool_image_max_side: 2000           # ảnh gốc lớn hơn sẽ được thu nhỏ trước khi đưa vào tool
   max_new_tokens_per_step: 768
   stop_sequences: ["OBSERVATION:", "\nObservation:", "Observation:"]
