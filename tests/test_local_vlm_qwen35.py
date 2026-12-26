@@ -25,6 +25,16 @@ def test_qwen35_preset_builds_without_loading():
     assert not mllm.is_loaded
 
 
+def test_qwen35_4bit_preset_builds_without_loading():
+    cfg = load_project_config()
+    mllm = build_mllm("qwen35_9b_4bit_local", cfg)
+    assert isinstance(mllm, LocalHFVLMClient)
+    info = mllm.describe()
+    assert info["load_in_4bit"] is True and info["load_in_8bit"] is False
+    assert info["enable_thinking"] is False and info["loop_repeats"] == 10
+    assert not mllm.is_loaded
+
+
 def test_cap_pixels_keeps_ratio_and_small_images():
     big, small = Image.new("RGB", (4000, 2000)), Image.new("RGB", (100, 100))
     out_big, out_small = _cap_pixels([big, small], 1_000_000)

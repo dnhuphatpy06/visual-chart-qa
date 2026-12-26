@@ -720,7 +720,8 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         Ô cấu hình có `METADATA_PROMPT_OVERRIDE` / `QUESTION_PROMPT_OVERRIDE` để thử sửa prompt ngay trong notebook
         (không cần commit). Mỗi ảnh P1 tốn một lượt gọi có ảnh; P2 chỉ gọi văn bản nên rất nhanh.
 
-        **Cấu hình lần chạy Qwen3.5-9B (8-bit):** nhánh `vichartx/test-qwen-35-9b`, preset `qwen35_9b_8bit_local`, mỗi loại
+        **Cấu hình lần chạy Qwen3.5-9B (4-bit NF4):** nhánh `vichartx/test-qwen-35-9b`, preset `qwen35_9b_4bit_local`
+        (đổi `MODEL` sang `qwen35_9b_8bit_local` để chạy lại bản 8-bit), mỗi loại
         ViChartX 10 ảnh, trích metadata bằng MỘT prompt duy nhất (`METADATA_PROMPT_OVERRIDE`, có kèm mô tả 12 nhãn hợp lệ),
         tắt chế độ hai lượt, tắt lượt phân biệt area/bar, tắt hỏi lại trục và tắt lượt hỏi lại riêng `chart_type`;
         phản hồi metadata tối đa 1024 token.
@@ -732,11 +733,11 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         # ViChartX có 224 ảnh (12 loại, ít nhất 10 ảnh/loại, mỗi ảnh có cả bản co_so_lieu và khong_so_lieu). PER_TYPE = 0 giữ
         # MỌI câu hỏi để chọn ảnh theo loại không bị thiếu; chọn mẫu P1/P2 do N_PER_TYPE_P1 / MAX_P2 bên dưới quyết định.
         BRANCH = "vichartx/test-qwen-35-9b"  # notebook này chạy code của nhánh này (PHẢI đã push lên GitHub; các notebook khác dùng main)
-        MODEL = "qwen35_9b_8bit_local"     # Qwen3.5-9B, 8-bit (configs/models.yaml); tắt thinking, giữ cơ chế chặn lặp token
+        MODEL = "qwen35_9b_4bit_local"     # Qwen3.5-9B, 4-bit NF4 (configs/models.yaml; bản 8-bit: "qwen35_9b_8bit_local"); tắt thinking, giữ cơ chế chặn lặp token
         # Chỉ chạy các loại này (tên `source` trong manifest ViChartX; multi-axes = combination). None = mọi loại.
         P1_TYPES = None                    # None = cả 12 loại của ViChartX
         N_PER_TYPE_P1 = 10                 # số ảnh mỗi loại để thử P1 (xen kẽ có/không in số); 10 = hết ảnh của loại ít nhất
-        MAX_P1 = 120                       # trần tổng số ảnh P1 = 12 loại x 10 (chưa đo thời gian: 8-bit trên T4 chậm hơn 4-bit)
+        MAX_P1 = 120                       # trần tổng số ảnh P1 = 12 loại x 10 (8-bit đo được ~100s/ảnh trên T4; 4-bit kỳ vọng nhanh hơn, chưa đo)
         MAX_P2 = 200                       # trần số câu hỏi P2, lấy NGẪU NHIÊN (SEED) trên toàn bộ manifest; gọi văn bản, nhanh
         WITH_VOCABULARY = True             # chỉ có tác dụng khi KHÔNG dùng METADATA_PROMPT_OVERRIDE (prompt dưới đã kèm nhãn hợp lệ)
         QUESTION_CLASSIFIER = "llm"        # "llm" | "rule" (P2)
@@ -757,7 +758,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
     '''.replace("@@PROMPT@@", METADATA_PROMPT_QWEN35_VI.replace("\n", "\n        "))),
     SETUP_MD, SETUP_CODE, PIP_CODE,
     code('''
-        # Qwen3.5 cần transformers mới nhất (AutoModelForMultimodalLM) + bitsandbytes cho 8-bit; chạy TRƯỚC khi import transformers
+        # Qwen3.5 cần transformers mới nhất (AutoModelForMultimodalLM) + bitsandbytes cho 4/8-bit; chạy TRƯỚC khi import transformers
         !pip install -q -U transformers accelerate bitsandbytes 2>&1 | tail -n 3
         import transformers
         if not hasattr(transformers, "AutoModelForMultimodalLM"):   # bản PyPI chưa có thì cài từ nhánh main

@@ -102,6 +102,22 @@ models:
     max_pixels: 1003520     # ảnh lớn hơn được tự thu nhỏ (giới hạn token ảnh / VRAM)
     notes: "Qwen3.5-9B đa phương thức gốc, 8-bit; cần transformers mới nhất (AutoModelForMultimodalLM)"
 
+  # Cùng model với bản 8-bit nhưng NF4 4-bit: giải mã nhanh hơn LLM.int8 trên T4, chiếm ~6GB (đổi lại kém chính xác hơn một chút).
+  qwen35_9b_4bit_local:
+    backend: local_hf
+    family: qwen3_5
+    model_name: Qwen/Qwen3.5-9B
+    device: cuda:0
+    load_in_8bit: false
+    load_in_4bit: true      # NF4 + double quant, compute dtype lấy từ `dtype` bên dưới
+    dtype: float16          # T4 không có bf16; nếu đầu ra rỗng/NaN do tràn số fp16 thì thử "float32" cho phần không lượng tử hóa
+    enable_thinking: false  # model mặc định BẬT thinking; tắt để phản hồi ngắn, đúng giao thức JSON/ReAct
+    temperature: 0.0
+    max_tokens: 1024
+    loop_repeats: 10        # giữ cơ chế chặn lặp token (src/mllm/anti_loop.py)
+    max_pixels: 1003520     # ảnh lớn hơn được tự thu nhỏ (giới hạn token ảnh / VRAM)
+    notes: "Qwen3.5-9B đa phương thức gốc, 4-bit NF4; cần transformers mới nhất (AutoModelForMultimodalLM)"
+
   # ============================================
   # NHÓM 3: MODEL CHUYÊN BIỆT CHO BIỂU ĐỒ (baseline E3)
   # ============================================
