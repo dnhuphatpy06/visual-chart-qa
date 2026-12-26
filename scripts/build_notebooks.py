@@ -80,12 +80,23 @@ def notebook(cells: list[dict[str, Any]]) -> dict[str, Any]:
 # ----------------------------------------------------------------------------------------------
 # Khối dùng chung
 # ----------------------------------------------------------------------------------------------
-def config_cell(experiments: list[str], extra: str = "") -> dict[str, Any]:
+def config_cell(
+    experiments: list[str],
+    extra: str = "",
+    default_model: str | None = None,
+    subset_name: str = "per10",
+    per_type: int = 10,
+    limit: int | None = None,
+) -> dict[str, Any]:
     """Ô cấu hình đầu notebook (người dùng chỉ cần sửa ô này).
 
     Args:
         experiments: Danh sách thí nghiệm mặc định.
         extra: Dòng cấu hình bổ sung.
+        default_model: Preset model mặc định (None = lấy theo configs/experiments.yaml).
+        subset_name: Tên manifest mặc định.
+        per_type: Số mẫu mỗi loại biểu đồ (0 = không phân tầng).
+        limit: Giới hạn N mẫu đầu để chạy thử (None = toàn bộ manifest).
 
     Returns:
         Ô code.
@@ -97,16 +108,20 @@ def config_cell(experiments: list[str], extra: str = "") -> dict[str, Any]:
         BRANCH = "main"
         DATA_ROOT = "/kaggle/input"        # nơi Kaggle mount dataset (Add Input); dataset phải có cấu trúc ChartX
         DATASET_HINT = None                # chuỗi con tên dataset khi có nhiều input (vd "chartx", "vichart"); None = lớn nhất
-        SUBSET_NAME = "per10"              # tên manifest; CÙNG tên + cùng tham số => cùng tập mẫu ở mọi notebook
-        PER_TYPE = 10                      # số mẫu mỗi loại biểu đồ (0 = không phân tầng)
+        # Chế độ chạy:
+        #   Test nhanh: SUBSET_NAME="per1",  PER_TYPE=1,  LIMIT=5
+        #   Chuẩn 180:  SUBSET_NAME="per10", PER_TYPE=10, LIMIT=None
+        #   Full 1150:  SUBSET_NAME="full",  PER_TYPE=0,  LIMIT=None, START_IDX=0, END_IDX=288
+        SUBSET_NAME = {subset_name!r}      # tên manifest; CÙNG tên + cùng tham số => cùng tập mẫu ở mọi notebook
+        PER_TYPE = {per_type}              # số mẫu mỗi loại biểu đồ (0 = không phân tầng)
         SIZE = 0                           # tổng số mẫu (0 = không giới hạn / trần tổng khi dùng PER_TYPE)
         ONLY_UNANNOTATED = False           # True = bỏ biểu đồ có in số (ChartX *_num)
         SEED = 42
-        LIMIT = None                       # chạy thử N mẫu đầu (None = toàn bộ manifest)
-        START_IDX = 0                      # chia lô chạy song song nhiều acc Kaggle (vd Acc1: 0..575, Acc2: 575..None)
+        LIMIT = {limit!r}                  # chạy thử N mẫu đầu (None = toàn bộ manifest)
+        START_IDX = 0                      # chia lô chạy song song nhiều acc Kaggle (vd Acc1: 0..288, Acc2: 288..576)
         END_IDX = None                     # None = chạy tới hết danh sách
         LANG = "auto"                      # "en" | "vi" | "auto" (đoán theo câu hỏi)
-        MODEL = None                       # None = model trong configs/experiments.yaml (vd "qwen25_vl_7b_local")
+        MODEL = {default_model!r}          # None = model trong configs/experiments.yaml (vd "qwen25_vl_7b_local", "qwen35_9b_local")
         EXPERIMENTS = [{exps}]
         OVERRIDES = {{}}                   # ghi đè cấu hình, vd {{"agent": {{"max_steps": 8}}}}
         DEMO_SAMPLES = 1                   # số mẫu chạy demo in chi tiết từng bước
@@ -161,6 +176,11 @@ ENV_CODE = code('''
     cfg = load_project_config()
     cfg = assign_devices(cfg)          # 2 GPU: MLLM ở cuda:0, SAM + OCR ở cuda:1
     print("tools.device =", cfg["tools"]["device"], "| code version:", code_version())
+    from src.experiments.registry import exp_model_key, get_experiment
+    for _e in EXPERIMENTS:
+        _mk = exp_model_key(get_experiment(cfg, _e), cfg, MODEL)
+        _mn = cfg["models"].get(_mk, {}).get("model_name", _mk)
+        print(f">>> ACTIVE MODEL [{_e}]: {_mk} -> {_mn}")
 ''')
 
 VISION_SETUP_CODE = code('''
@@ -510,7 +530,7 @@ NOTEBOOKS["06_chartagent.ipynb"] = [
 
         Phần cứng: Kaggle 2×T4 — MLLM ở `cuda:0`, SAM + OCR ở `cuda:1`.
     ''' + SAVED_INFO.format(extra=AGENT_EXTRA)),
-    config_cell(["E6_chartagent"]),
+    config_cell(["E6_chartagent"], default_model="qwen35_9b_local", subset_name="per1", per_type=1, limit=5),
 ] + AGENT_STANDARD
 
 # ----------------------------------------------------------------------------------------------

@@ -283,8 +283,8 @@ class LocalHFVLMClient(BaseMLLM):
         if self.family == "qwen2_5_vl":
             from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
 
-            proc_kwargs = {"max_pixels": self.max_pixels} if self.max_pixels else {}
-            self._processor = AutoProcessor.from_pretrained(self.model_name, **proc_kwargs)
+            self._processor = AutoProcessor.from_pretrained(self.model_name)
+            self._apply_max_pixels()
             self._model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                 self.model_name, attn_implementation="sdpa", **kwargs
             ).eval()
@@ -292,11 +292,8 @@ class LocalHFVLMClient(BaseMLLM):
         elif self.family == "qwen3_vl":
             from transformers import AutoModelForImageTextToText, AutoProcessor
 
-            proc_kwargs = {"max_pixels": self.max_pixels} if self.max_pixels else {}
-            try:
-                self._processor = AutoProcessor.from_pretrained(self.model_name, trust_remote_code=True, **proc_kwargs)
-            except TypeError:
-                self._processor = AutoProcessor.from_pretrained(self.model_name, trust_remote_code=True)
+            self._processor = AutoProcessor.from_pretrained(self.model_name, trust_remote_code=True)
+            self._apply_max_pixels()
             try:
                 self._model = AutoModelForImageTextToText.from_pretrained(
                     self.model_name, attn_implementation="sdpa", trust_remote_code=True, **kwargs
@@ -335,6 +332,22 @@ class LocalHFVLMClient(BaseMLLM):
 
             self._processor = AutoProcessor.from_pretrained(self.model_name)
             self._model = PaliGemmaForConditionalGeneration.from_pretrained(self.model_name, **kwargs).eval()
+
+    def _apply_max_pixels(self) -> None:
+        """Gán `max_pixels` qua `image_processor.size['longest_edge']` (tránh FutureWarning trên transformers >= 5.x)."""
+        if not self.max_pixels or self._processor is None:
+            return
+        ip = getattr(self._processor, "image_processor", None)
+        if ip is None:
+            return
+        size = getattr(ip, "size", None)
+        max_px = int(self.max_pixels)
+        if isinstance(size, dict) and "longest_edge" in size:
+            size["longest_edge"] = max_px
+            if size.get("shortest_edge") and size["shortest_edge"] > max_px:
+                size["shortest_edge"] = max_px
+        elif hasattr(ip, "max_pixels"):
+            ip.max_pixels = max_px
 
     def _enable_slim_logits(self) -> None:
         """Ép `logits_to_keep=1` ngay trong `model.forward` khi suy luận.
@@ -441,10 +454,24 @@ class LocalHFVLMClient(BaseMLLM):
                     text, usage = self._generate_single_turn(msgs, temp, max_new)
                 break
             except torch.cuda.OutOfMemoryError:
+                import gc
+
+                gc.collect()
                 torch.cuda.empty_cache()
                 if attempt == 2:
                     raise
-                msgs = [MultimodalMessage(m.role, m.text, _downscale(m.images, 0.7)) for m in msgs]
+                if attempt == 0:
+                    msgs = [MultimodalMessage(m.role, m.text, _downscale(m.images, 0.65)) for m in msgs]
+                else:
+                    first_img_idx = next((i for i, m in enumerate(msgs) if m.images), None)
+                    msgs = [
+                        MultimodalMessage(
+                            m.role,
+                            m.text,
+                            _downscale(m.images, 0.55) if i == first_img_idx else [],
+                        )
+                        for i, m in enumerate(msgs)
+                    ]
         usage.update(latency_sec=round(time.perf_counter() - start, 3), oom_retries=attempt)
         self.last_usage = usage
         return apply_stop_sequences(text, stop).strip()

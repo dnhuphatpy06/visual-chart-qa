@@ -67,7 +67,7 @@ models:
     load_in_4bit: true
     temperature: 0.0
     max_tokens: 1024
-    max_pixels: 1003520
+    max_pixels: 602112
     notes: "Qwen3.5-9B native multimodal (4-bit NF4 tren cuda:0, tat thinking mode khi chay ReAct)"
 
   qwen3_vl_8b_local:
@@ -78,7 +78,7 @@ models:
     load_in_4bit: true
     temperature: 0.0
     max_tokens: 1024
-    max_pixels: 1003520
+    max_pixels: 602112
     notes: "Qwen3-VL-8B-Instruct (4-bit NF4 tren cuda:0, nhe & on dinh tren Kaggle 2xT4)"
 
   qwen25_vl_3b_local:

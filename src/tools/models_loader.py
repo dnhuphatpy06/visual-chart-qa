@@ -351,14 +351,10 @@ class VisionModelsRegistry:
         if self._easyocr_reader is None:
             import easyocr
 
-            use_gpu = self.effective_device().startswith("cuda")
-            if use_gpu:
-                try:
-                    import torch
-
-                    torch.cuda.set_device(self.effective_device())
-                except Exception:  # noqa: BLE001 - chỉ là gợi ý thiết bị
-                    pass
+            # Trên 2xT4 (cuda:1), EasyOCR chạy CPU để tránh lỗi DataParallel ép device_ids[0]=cuda:0
+            # và giữ trọn VRAM cuda:0 cho MLLM.
+            dev = self.effective_device()
+            use_gpu = dev in ("cuda", "cuda:0")
             self._easyocr_reader = easyocr.Reader(self.easyocr_langs, gpu=use_gpu, verbose=False)
         return self._easyocr_reader
 
