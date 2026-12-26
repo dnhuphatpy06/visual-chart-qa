@@ -24,6 +24,7 @@ Usage (trong notebook Kaggle):
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import time
@@ -286,6 +287,7 @@ class LocalHFVLMClient(BaseMLLM):
             self._model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                 self.model_name, attn_implementation="sdpa", **kwargs
             ).eval()
+            self._enable_slim_logits()
         elif self.family == "qwen3_vl":
             from transformers import AutoModelForImageTextToText, AutoProcessor
 
@@ -302,6 +304,7 @@ class LocalHFVLMClient(BaseMLLM):
                 self._model = AutoModelForImageTextToText.from_pretrained(
                     self.model_name, trust_remote_code=True, **kwargs
                 ).eval()
+            self._enable_slim_logits()
         elif self.family == "internvl":
             from transformers import AutoModel, AutoTokenizer
 
@@ -331,6 +334,29 @@ class LocalHFVLMClient(BaseMLLM):
 
             self._processor = AutoProcessor.from_pretrained(self.model_name)
             self._model = PaliGemmaForConditionalGeneration.from_pretrained(self.model_name, **kwargs).eval()
+
+    def _enable_slim_logits(self) -> None:
+        """Ép `logits_to_keep=1` ngay trong `model.forward` khi suy luận.
+
+        Tránh cấp phát tensor logits [1, prompt_len, vocab] (~4.7 GiB cho 7.800 token x 152k vocab)
+        trên T4 16GB khi `generate()` không tự truyền `logits_to_keep=1` xuống `forward()`.
+        """
+        if self._model is None:
+            return
+        try:
+            params = inspect.signature(self._model.forward).parameters
+        except (TypeError, ValueError):
+            return
+        if "logits_to_keep" not in params:
+            return
+        orig_forward = self._model.forward
+
+        def _slim_forward(*args: Any, **fkw: Any) -> Any:
+            if not fkw.get("logits_to_keep"):
+                fkw["logits_to_keep"] = 1
+            return orig_forward(*args, **fkw)
+
+        self._model.forward = _slim_forward  # type: ignore[method-assign]
 
     def unload(self) -> None:
         """Giải phóng model khỏi GPU (dùng giữa các thí nghiệm trong cùng notebook)."""
@@ -458,12 +484,8 @@ class LocalHFVLMClient(BaseMLLM):
             prompt = self._processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
         inputs = self._processor(text=[prompt], images=images or None, padding=True, return_tensors="pt").to(self._input_device)
         kw = self._gen_kwargs(temperature, max_new_tokens, stop, self._processor.tokenizer)
-        # Chỉ tính logits cho token cuối (tránh cấp phát ~4.8 GiB cho 8000 prompt tokens x vocab 152k trên T4)
         with torch.inference_mode():
-            try:
-                out = self._model.generate(**inputs, **kw, logits_to_keep=1)
-            except TypeError:
-                out = self._model.generate(**inputs, **kw)
+            out = self._model.generate(**inputs, **kw)
         prompt_len = int(inputs.input_ids.shape[1])
         trimmed = out[:, prompt_len:]
         completion_len = int(trimmed.shape[1])

@@ -89,6 +89,10 @@ def _as_str_list(value: Any) -> list[str]:
     if value is None or value == "":
         return []
     if isinstance(value, dict):
+        # Dạng {"label": "Renewable Energy", "color": "green"} -> lấy đúng tên nhãn
+        for name_key in ("label", "name", "text", "category", "title"):
+            if isinstance(value.get(name_key), str) and value[name_key].strip():
+                return [value[name_key].strip()]
         out: list[str] = []
         for k, v in value.items():
             if isinstance(v, (list, tuple)):
