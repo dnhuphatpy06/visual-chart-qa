@@ -120,7 +120,7 @@ def prune_images(messages: list[MultimodalMessage], keep_last: int) -> list[Mult
     return list(reversed(out))
 
 
-def compact_history(messages: list[MultimodalMessage], keep_recent_msgs: int = 4) -> list[MultimodalMessage]:
+def compact_history(messages: list[MultimodalMessage], keep_recent_msgs: int = 2) -> list[MultimodalMessage]:
     """Thu gọn các lượt ReAct cũ để chặn prompt phình to gây OOM trên T4 (không sửa list gốc)."""
     first_img_idx = next((i for i, m in enumerate(messages) if m.images), 0)
     prefix_end = first_img_idx + 1

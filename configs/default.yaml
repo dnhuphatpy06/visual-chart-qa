@@ -52,7 +52,7 @@ agent:
   max_new_tokens_per_step: 512
   stop_sequences: ["OBSERVATION:", "\nObservation:", "Observation:"]
   exec_timeout_sec: 180               # giới hạn thời gian 1 khối code (chỉ áp dụng trên Linux)
-  max_stdout_chars: 2500
+  max_stdout_chars: 1200
   # Khi hết max_steps: "fallback" (gọi MLLM trả lời trực tiếp) | "force_answer" (yêu cầu agent chốt đáp án)
   on_max_steps: fallback
   save_intermediate_images: true
