@@ -46,8 +46,9 @@ agent:
   # annotation_type, visual_description), có kèm JSON lượt 1 nếu đọc trọn vẹn. false = một lượt như paper.
   # split_classification bật thì chế độ đó được ưu tiên.
   two_step_metadata: true
-  # Lượt phân biệt area <-> bar_stacked: khi loại biểu đồ ra area, bar_stacked hoặc bar_vertical thì gọi thêm MỘT lượt ngắn
-  # chọn giữa area và bar_stacked; bar_vertical chỉ được đổi thành area (miền chồng 100% ít mốc hay bị nhầm thành cột). Mặc định tắt; bật: --set agent.disambiguate_area_stacked=true
+  # Lượt phân loại lại area / bar (tên cờ giữ nguyên): khi loại biểu đồ ra area, bar_stacked, bar_vertical hoặc bar_horizontal
+  # thì gọi thêm MỘT lượt; model đi theo cây câu hỏi nông (prompt văn bản) rồi tự ghi lại chart_type_evidence + chart_type
+  # (miền chồng 100% ít mốc hay bị nhầm thành cột). Mặc định tắt; bật: --set agent.disambiguate_area_stacked=true
   disambiguate_area_stacked: false
   # Hỏi lại thông tin trục: chỉ với mẫu vào agent, khi biểu đồ có hệ trục mà thiếu mốc x/y, trục giá trị không phải số
   # hoặc có trục tung phải đáng ngờ (khi đó cột/đường/miền được xét lại có phải combination không). Giá trị = số vòng tối đa (0 = tắt). Bật: --set agent.metadata_repair_rounds=1
