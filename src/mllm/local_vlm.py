@@ -24,6 +24,7 @@ Usage (trong notebook Kaggle):
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -32,7 +33,7 @@ from PIL import Image
 from src.mllm.base import BaseMLLM, MultimodalMessage, apply_stop_sequences
 
 SINGLE_TURN_FAMILIES = ("llava_chartinstruct", "paligemma")
-SUPPORTED_FAMILIES = ("qwen2_5_vl", "internvl", *SINGLE_TURN_FAMILIES)
+SUPPORTED_FAMILIES = ("qwen2_5_vl", "qwen3_vl", "internvl", *SINGLE_TURN_FAMILIES)
 
 # Chuẩn hóa ảnh ImageNet dùng cho InternVL (theo model card)
 _IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -283,6 +284,22 @@ class LocalHFVLMClient(BaseMLLM):
             self._model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                 self.model_name, attn_implementation="sdpa", **kwargs
             ).eval()
+        elif self.family == "qwen3_vl":
+            from transformers import AutoModelForImageTextToText, AutoProcessor
+
+            proc_kwargs = {"max_pixels": self.max_pixels} if self.max_pixels else {}
+            try:
+                self._processor = AutoProcessor.from_pretrained(self.model_name, trust_remote_code=True, **proc_kwargs)
+            except TypeError:
+                self._processor = AutoProcessor.from_pretrained(self.model_name, trust_remote_code=True)
+            try:
+                self._model = AutoModelForImageTextToText.from_pretrained(
+                    self.model_name, attn_implementation="sdpa", trust_remote_code=True, **kwargs
+                ).eval()
+            except Exception:
+                self._model = AutoModelForImageTextToText.from_pretrained(
+                    self.model_name, trust_remote_code=True, **kwargs
+                ).eval()
         elif self.family == "internvl":
             from transformers import AutoModel, AutoTokenizer
 
@@ -386,7 +403,7 @@ class LocalHFVLMClient(BaseMLLM):
         msgs = list(messages)
         for attempt in range(3):
             try:
-                if self.family == "qwen2_5_vl":
+                if self.family in ("qwen2_5_vl", "qwen3_vl"):
                     text, usage = self._generate_qwen25_vl(msgs, temp, max_new, stop)
                 elif self.family == "internvl":
                     text, usage = self._generate_internvl(msgs, temp, max_new, stop)
@@ -428,13 +445,23 @@ class LocalHFVLMClient(BaseMLLM):
             content.append({"type": "text", "text": msg.text})
             chat.append({"role": msg.role, "content": content})
 
-        prompt = self._processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
+        if self.family == "qwen3_vl":
+            try:
+                prompt = self._processor.apply_chat_template(
+                    chat, tokenize=False, add_generation_prompt=True, enable_thinking=False
+                )
+            except TypeError:
+                prompt = self._processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
+        else:
+            prompt = self._processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
         inputs = self._processor(text=[prompt], images=images or None, padding=True, return_tensors="pt").to(self._input_device)
         kw = self._gen_kwargs(temperature, max_new_tokens, stop, self._processor.tokenizer)
         with torch.inference_mode():
             out = self._model.generate(**inputs, **kw)
         trimmed = out[:, inputs.input_ids.shape[1]:]
         text = self._processor.batch_decode(trimmed, skip_special_tokens=True)[0]
+        if self.family == "qwen3_vl":
+            text = re.sub(r"<think>.*?</think>\s*", "", text, flags=re.DOTALL)
         usage = {"prompt_tokens": int(inputs.input_ids.shape[1]), "completion_tokens": int(trimmed.shape[1]), "n_images": len(images)}
         return text, usage
 

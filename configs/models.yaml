@@ -59,6 +59,28 @@ models:
     max_pixels: 1003520   # 1280*28*28: gioi han ~1280 token anh/mau; anh ChartX lon nhat 13.5MP se tran VRAM T4 neu khong gioi han
     notes: "Lua chon open-source hang dau cho tieng Viet + bieu do; chay tot tren Kaggle T4 (4-bit)"
 
+  qwen35_9b_local:
+    backend: local_hf
+    family: qwen3_vl
+    model_name: Qwen/Qwen3.5-9B
+    device: cuda:0
+    load_in_4bit: true
+    temperature: 0.0
+    max_tokens: 1024
+    max_pixels: 1003520
+    notes: "Qwen3.5-9B native multimodal (4-bit NF4 tren cuda:0, tat thinking mode khi chay ReAct)"
+
+  qwen3_vl_8b_local:
+    backend: local_hf
+    family: qwen3_vl
+    model_name: Qwen/Qwen3-VL-8B-Instruct
+    device: cuda:0
+    load_in_4bit: true
+    temperature: 0.0
+    max_tokens: 1024
+    max_pixels: 1003520
+    notes: "Qwen3-VL-8B-Instruct (4-bit NF4 tren cuda:0, nhe & on dinh tren Kaggle 2xT4)"
+
   qwen25_vl_3b_local:
     backend: local_hf
     family: qwen2_5_vl
