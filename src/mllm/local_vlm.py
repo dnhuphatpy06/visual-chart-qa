@@ -24,6 +24,7 @@ Usage (trong notebook Kaggle):
 
 from __future__ import annotations
 
+import functools
 import inspect
 import os
 import re
@@ -351,6 +352,7 @@ class LocalHFVLMClient(BaseMLLM):
             return
         orig_forward = self._model.forward
 
+        @functools.wraps(orig_forward)
         def _slim_forward(*args: Any, **fkw: Any) -> Any:
             if not fkw.get("logits_to_keep"):
                 fkw["logits_to_keep"] = 1
