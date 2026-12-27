@@ -88,7 +88,8 @@ class ChartAgentConfig:
     max_images_per_step: int = 2
     intermediate_image_max_side: int = 896
     tool_image_max_side: int = 2000
-    max_new_tokens_per_step: int = 1536
+    max_new_tokens_per_step: int = 1024
+    force_max_tokens: int = 256
     direct_max_tokens: int = 1536
     max_stalls: int = 2
     stop_sequences: list[str] = field(default_factory=lambda: ["OBSERVATION:", "\nObservation:"])
@@ -383,6 +384,7 @@ class ChartAgent:
             visual_feedback=cfg.enable_visual_self_verification, include_tool_visuals=cfg.auto_display_tool_visuals,
             max_images_per_step=cfg.max_images_per_step, max_images_in_context=cfg.max_images_in_context,
             image_max_side=cfg.intermediate_image_max_side, on_max_steps=cfg.on_max_steps, max_stalls=cfg.max_stalls,
+            force_max_tokens=cfg.force_max_tokens,
         )
         res = loop.run(messages)
         out.tool_calls, out.tool_errors, out.raw_response = res.tool_calls, res.tool_errors, res.last_reply

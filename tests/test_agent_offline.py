@@ -813,3 +813,26 @@ def test_stalled_with_fallback_policy() -> None:
     mllm = ScriptedMLLM(META_AND_TYPE + [SAME_CODE] * 4 + ["My final answer is 5"])
     out = _run(mllm, max_steps=4, on_max_steps="fallback", max_stalls=0)
     assert out.termination == "max_steps" and len(out.trace["steps"]) == 4
+
+
+class _FlagMLLM(ScriptedMLLM):
+    """Ghi lại (cờ dừng ở cuối khối code, trần token) của từng lượt gọi."""
+
+    def __init__(self, replies):
+        super().__init__(replies)
+        self.flags = []
+
+    def generate(self, messages, temperature=None, max_tokens=None, stop=None) -> str:
+        """Ghi cờ rồi trả lời theo kịch bản."""
+        self.flags.append((self.stop_at_code_end, max_tokens))
+        return super().generate(messages, temperature, max_tokens, stop)
+
+
+def test_code_stop_only_on_react_steps_and_short_force_answer() -> None:
+    """Chỉ bước ReAct dừng ở cuối khối code; lượt chốt đáp án bị giới hạn 256 token."""
+    mllm = _FlagMLLM(META_AND_TYPE + [SAME_CODE, "THOUGHT: x\nANSWER: Than\nTERMINATE"])
+    out = _run(mllm, max_steps=1)
+    assert out.answer == "Than" and out.termination == "forced_answer"
+    assert mllm.flags[-2:] == [(True, 1024), (False, 256)]
+    assert not any(flag for flag, _ in mllm.flags[:-2]) and not mllm.stop_at_code_end
+    assert "THOUGHT:" in mllm.calls[-1][-1].text and "ANSWER:" in mllm.calls[-1][-1].text

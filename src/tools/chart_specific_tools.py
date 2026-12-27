@@ -886,6 +886,32 @@ def _typical_thickness(target: np.ndarray, vertical: bool, gap: int) -> float:
     return float(np.median(lengths)) if lengths else 0.0
 
 
+class EdgePoints(list):
+    """Hai điểm biên của `get_edgepoints`: list bình thường, nhưng in ra có nhãn biên.
+
+    Agent hay đọc số trong `print(edges)` rồi gõ tay lại và lấy pixel y lớn hơn làm biên trên (tưởng y tăng lên
+    trên), khiến giá trị của dải ra số âm.
+    """
+
+    def __init__(self, points: Any = (), vertical: bool = True):
+        """Khởi tạo.
+
+        Args:
+            points: Hai điểm, vertical: (trên, dưới); ngang: (trái, phải).
+            vertical: Hướng quét.
+        """
+        super().__init__(points)
+        self.vertical = vertical
+
+    def __repr__(self) -> str:
+        """Gắn nhãn từng điểm và nhắc công thức lấy giá trị của đoạn."""
+        if len(self) != 2:
+            return super().__repr__()
+        first, second = ("TOP", "BOTTOM") if self.vertical else ("LEFT", "RIGHT")
+        note = "y tăng xuống dưới; giá trị dải = v(TOP) - v(BOTTOM)" if self.vertical else "giá trị đoạn = v(RIGHT) - v(LEFT)"
+        return f"[{first} {self[0]!r}, {second} {self[1]!r}]  # {note}"
+
+
 @chart_tool("chart_specific")
 def get_edgepoints(
     image: Image.Image,
@@ -995,7 +1021,8 @@ def get_edgepoints(
         add_caption_banner(vis, f"get_edgepoints ({desc}) at '{ticker_label}' ({how}): {points}", 13),
         "get_edgepoints",
     )
-    return [(int(px), int(py)) for px, py in points]
+    result = [(int(px), int(py)) for px, py in points]
+    return EdgePoints(result, vertical) if len(result) == 2 else result
 
 
 # =============================================================================

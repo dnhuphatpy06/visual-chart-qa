@@ -145,6 +145,7 @@ class ReActLoop:
         image_max_side: int = 896,
         on_max_steps: str = "fallback",
         max_stalls: int = 2,
+        force_max_tokens: int = 256,
     ):
         """Khởi tạo vòng lặp.
 
@@ -164,6 +165,7 @@ class ReActLoop:
             on_max_steps: "fallback" | "force_answer" (áp dụng cả khi dừng sớm vì không tiến triển).
             max_stalls: Số bước liên tiếp không tiến triển (chạy lại đúng code vừa chạy, hoặc không có code) thì dừng
                 vòng lặp; 0 = tắt.
+            force_max_tokens: Token tối đa của lượt chốt đáp án (ngắn để model đưa đáp án ngay, không lập luận lan man).
         """
         self.mllm = mllm
         self.executor = executor
@@ -179,6 +181,7 @@ class ReActLoop:
         self.image_max_side = image_max_side
         self.on_max_steps = on_max_steps
         self.max_stalls = max_stalls
+        self.force_max_tokens = force_max_tokens
 
     def _add(self, messages: list[MultimodalMessage], role: str, text: str, images: list[Image.Image] | None = None, tag: str = "obs") -> None:
         """Thêm tin nhắn vào hội thoại và trace.
@@ -232,6 +235,7 @@ class ReActLoop:
         steps_run = 0
         stalled = False
         for step in range(self.max_steps):
+            self.mllm.stop_at_code_end = True     # phần viết sau khối code luôn bị bỏ
             try:
                 reply_raw = traced_generate(
                     self.mllm, prune_images(messages, self.max_images_in_context), purpose=f"react_step_{step}",
@@ -240,6 +244,8 @@ class ReActLoop:
             except Exception as exc:  # noqa: BLE001
                 return LoopResult(None, "mllm_error", step, last_reply=last_reply, tool_calls=n_tool_calls,
                                   tool_errors=n_tool_errors, error=f"{type(exc).__name__}: {exc}"[:500], exec_errors=n_exec_errors)
+            finally:
+                self.mllm.stop_at_code_end = False
             steps_run = step + 1
             completion = (getattr(self.mllm, "last_usage", None) or {}).get("completion_tokens") or 0
             cut = completion >= self.max_new_tokens
@@ -330,7 +336,7 @@ class ReActLoop:
             self._add(messages, "user", self.protocol.force_answer_text, tag="force")
             try:
                 reply = traced_generate(self.mllm, prune_images(messages, self.max_images_in_context), purpose="force_answer",
-                                        trace=self.trace, max_tokens=self.max_new_tokens, stop=self.stop, log_prompt=False)
+                                        trace=self.trace, max_tokens=self.force_max_tokens, stop=self.stop, log_prompt=False)
             except Exception as exc:  # noqa: BLE001
                 return LoopResult(None, "mllm_error", steps_run, last_reply=last_reply, tool_calls=n_tool_calls,
                                   tool_errors=n_tool_errors, error=f"{type(exc).__name__}: {exc}"[:500], exec_errors=n_exec_errors)

@@ -89,7 +89,11 @@ class BaseMLLM(ABC):
         temperature: Nhiệt độ mặc định (paper dùng 0).
         max_tokens: Số token sinh tối đa mặc định.
         last_usage: Thông tin lần gọi gần nhất (prompt_tokens, completion_tokens, latency_sec, n_images).
+        stop_at_code_end: Vòng ReAct bật cờ này để model local dừng sinh ngay khi khối code đầu tiên đóng
+            (client API không hỗ trợ thì bỏ qua).
     """
+
+    stop_at_code_end: bool = False
 
     def __init__(self, model_name: str, temperature: float = 0.0, max_tokens: int = 2048):
         """Khởi tạo thuộc tính chung.

@@ -76,8 +76,8 @@ REACT_OBS_ERROR_EN = "Observation: Error: {error}"
 REACT_OBS_ERROR_VI = "Observation: Lỗi: {error}"
 REACT_OBS_NO_ACTION_EN = "Observation: No ```python``` Action was found. Continue with Thought/Action, or give the Final Answer."
 REACT_OBS_NO_ACTION_VI = "Observation: Không thấy Action ```python```. Hãy tiếp tục Thought/Action hoặc đưa ra Final Answer."
-REACT_FORCE_ANSWER_EN = "You have reached the maximum number of steps. Based on everything above, give your best answer now in the format: Final Answer: <answer>"
-REACT_FORCE_ANSWER_VI = "Đã hết số bước cho phép. Dựa trên mọi thông tin ở trên, hãy đưa ra đáp án tốt nhất ngay bây giờ theo định dạng: Final Answer: <đáp án>"
+REACT_FORCE_ANSWER_EN = "You have reached the maximum number of steps. Do not write code. Based on everything above, reply SHORT: Thought: <at most one sentence> then, on a new line, Final Answer: <answer>"
+REACT_FORCE_ANSWER_VI = "Đã hết số bước cho phép. Không viết code. Dựa trên mọi thông tin ở trên, trả lời NGẮN: Thought: <tối đa một câu> rồi xuống dòng, Final Answer: <đáp án>"
 
 
 def build_react_prompt(query: str, toolset: str = "none", lang: str = "en") -> str:

@@ -178,13 +178,20 @@ OBS_TRUNCATED_NOTE_VI = (
     "không viết chú thích dài."
 )
 FORCE_ANSWER_EN = (
-    "No more steps are available, do NOT write any more code. Based on all observations so far, reply now with "
-    "ANSWER: <your answer> and TERMINATE, or FALLBACK: <reason> if the tool results are unreliable."
+    "No more steps are available, do NOT write any more code. Reply SHORT, exactly in this form:\n"
+    "THOUGHT: <at most one sentence>\n"
+    "ANSWER: <your answer>\n"
+    "TERMINATE\n"
+    "The answer must be of the type the question asks for (number, item name, time label, yes/no, ...). "
+    "If the tool results are unreliable, write FALLBACK: <short reason> instead."
 )
 FORCE_ANSWER_VI = (
-    "Không còn bước nào nữa, KHÔNG viết thêm code. Dựa trên mọi quan sát đến giờ, hãy trả lời ngay "
-    "ANSWER: <đáp án> và TERMINATE, "
-    "hoặc FALLBACK: <lý do> nếu kết quả tool không đáng tin cậy."
+    "Không còn bước nào nữa, KHÔNG viết thêm code. Trả lời NGẮN, đúng theo mẫu:\n"
+    "THOUGHT: <tối đa một câu>\n"
+    "ANSWER: <đáp án>\n"
+    "TERMINATE\n"
+    "Đáp án đúng loại câu hỏi yêu cầu (số, tên mục, mốc thời gian, Có/Không, ...). "
+    "Nếu kết quả tool không đáng tin thì viết FALLBACK: <lý do ngắn> thay cho ANSWER."
 )
 
 

@@ -173,3 +173,42 @@ def test_expanded_gqa_matches_native_gqa_on_cpu():
         expanded = torch.nn.functional.scaled_dot_product_attention(query, key, value, is_causal=True, enable_gqa=True)
     assert torch.allclose(native, expanded, atol=1e-5)
     assert torch.nn.functional.scaled_dot_product_attention is original
+
+
+def test_generation_stops_when_first_code_block_closes():
+    """Tiêu chí dừng chỉ bật khi khối code đã đóng; câu trả lời không có code thì không bị cắt."""
+    import sys
+    import types
+
+    from src.mllm.local_vlm import CodeBlockStop
+
+    torch = types.ModuleType("torch")
+    torch.bool = bool
+    torch.tensor = lambda data, dtype=None, device=None: data
+
+    class Row(list):
+        device = "cpu"
+
+    class Ids(list):
+        device = "cpu"
+
+    class CharTokenizer:                 # mỗi "token" là một đoạn chữ
+        def decode(self, ids):
+            return "".join(ids)
+
+    def done(*tokens):
+        ids = Ids([Row(["PROMPT ```python\nx\n```", *tokens])])      # prompt có sẵn khối code đóng
+        return CodeBlockStop(CharTokenizer(), prompt_len=1)(ids, None)[0]
+
+    saved = sys.modules.get("torch")
+    sys.modules["torch"] = torch
+    try:
+        assert not done("THOUGHT: a\n", "```", "python\n", "print(1)\n")     # mới mở
+        assert done("THOUGHT: a\n", "```", "python\n", "print(1)\n", "```")    # vừa đóng
+        assert not done("Trả lời ```42``` nhé", "`")                             # ``` giữa câu
+        assert not done("ANSWER: 3\n", "TERMINATE")
+    finally:
+        if saved is None:
+            sys.modules.pop("torch", None)
+        else:
+            sys.modules["torch"] = saved

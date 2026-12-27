@@ -242,8 +242,8 @@ TOOL_DOCS: tuple[ToolDoc, ...] = (
          ("chart_orientation (str)", '"vertical" or "horizontal"', '"vertical" hoặc "horizontal"'),
          ("lineplot_get_dot (bool)", "True for line plot dots, False for area segments", "True cho điểm của đường, False cho vùng miền"),
          ("axis_threshold (float)", "Portion of the image scanned for axis labels (0.15)", "Tỉ lệ ảnh quét nhãn trục (0.15)")),
-        "list[tuple[int,int]]: Vertical: [(x, top_y), (x, bottom_y)]; Horizontal: [(left_x, y), (right_x, y)]",
-        "list[tuple[int,int]]: đứng: [(x, top_y), (x, bottom_y)]; ngang: [(left_x, y), (right_x, y)]",
+        "list[tuple[int,int]]: Vertical: [(x, top_y), (x, bottom_y)]; Horizontal: [(left_x, y), (right_x, y)]. Image y grows DOWNWARD, so top_y < bottom_y and the value of a stacked band is value(top_y) - value(bottom_y)",
+        "list[tuple[int,int]]: đứng: [(x, top_y), (x, bottom_y)]; ngang: [(left_x, y), (right_x, y)]. Tọa độ y của ảnh tăng XUỐNG DƯỚI, nên top_y < bottom_y và giá trị một dải chồng = giá trị(top_y) - giá trị(bottom_y)",
         'edge_points = get_edgepoints(chart_image, rgb_of_interest=(106, 184, 209), ticker_label="Q2")\nline_dots = get_edgepoints(chart_image, rgb_of_interest=(237, 0, 209), ticker_label="Q1", lineplot_get_dot=True)\nprint(edge_points, line_dots)',
     ),
     # ------------------------------------------------------------------ Radial / radar

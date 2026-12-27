@@ -204,6 +204,47 @@ def internvl_dynamic_preprocess(image: Image.Image, min_num: int = 1, max_num: i
     return tiles
 
 
+# Khối ```python đã đóng: cả dấu mở và dấu đóng đều phải ở đầu dòng (bỏ qua ```...``` viết giữa câu)
+_CLOSED_CODE_BLOCK_RE = re.compile(r"(?:^|\n)[ \t]*```(?:python|py)?[ \t]*\n.*?\n[ \t]*```", re.DOTALL | re.IGNORECASE)
+
+
+class CodeBlockStop:
+    """Tiêu chí dừng: ngừng sinh ngay khi khối code đầu tiên được đóng.
+
+    Vòng ReAct chỉ dùng phần tới hết khối code đầu tiên, nên mọi token sinh sau đó đều bị bỏ (tốn thời gian).
+    """
+
+    def __init__(self, tokenizer: Any, prompt_len: int):
+        """Khởi tạo.
+
+        Args:
+            tokenizer: Tokenizer để giải mã phần đã sinh.
+            prompt_len: Số token của prompt.
+        """
+        self.tokenizer = tokenizer
+        self.prompt_len = prompt_len
+
+    def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> Any:
+        """Kiểm tra sau mỗi token.
+
+        Args:
+            input_ids: Token (batch, độ dài).
+            scores: Không dùng.
+
+        Returns:
+            Tensor bool theo batch.
+        """
+        import torch
+
+        done = [
+            # Chỉ giải mã cả đoạn khi token mới nhất có dấu ` (rẻ hơn nhiều so với giải mã mỗi bước)
+            "`" in self.tokenizer.decode(row[-1:])
+            and bool(_CLOSED_CODE_BLOCK_RE.search(self.tokenizer.decode(row[self.prompt_len:])))
+            for row in input_ids
+        ]
+        return torch.tensor(done, dtype=torch.bool, device=input_ids.device)
+
+
 class LocalHFVLMClient(BaseMLLM):
     """Chạy VLM mã nguồn mở trên GPU local với tùy chọn lượng tử hóa 4-bit."""
 
@@ -421,7 +462,9 @@ class LocalHFVLMClient(BaseMLLM):
     # ------------------------------------------------------------------
     # Sinh văn bản
     # ------------------------------------------------------------------
-    def _gen_kwargs(self, temperature: float, max_new_tokens: int, stop: list[str] | None, tokenizer: Any) -> dict[str, Any]:
+    def _gen_kwargs(
+        self, temperature: float, max_new_tokens: int, stop: list[str] | None, tokenizer: Any, prompt_len: int = 0
+    ) -> dict[str, Any]:
         """Tham số `model.generate` chung (greedy khi temperature = 0, stop_strings nếu có).
 
         Args:
@@ -429,6 +472,7 @@ class LocalHFVLMClient(BaseMLLM):
             max_new_tokens: Số token sinh tối đa.
             stop: Chuỗi dừng.
             tokenizer: Tokenizer (cần cho stop_strings).
+            prompt_len: Số token của prompt (cần khi `stop_at_code_end`).
 
         Returns:
             Dict tham số.
@@ -440,6 +484,10 @@ class LocalHFVLMClient(BaseMLLM):
             kw.update(do_sample=False, num_beams=self.num_beams)
         if stop and tokenizer is not None:
             kw.update(stop_strings=[s for s in stop if s.strip()], tokenizer=tokenizer)
+        if self.stop_at_code_end and tokenizer is not None:
+            from transformers import StoppingCriteriaList
+
+            kw["stopping_criteria"] = StoppingCriteriaList([CodeBlockStop(tokenizer, prompt_len)])
         if self.loop_repeats:
             from transformers import LogitsProcessorList
 
@@ -528,7 +576,7 @@ class LocalHFVLMClient(BaseMLLM):
                 images = _cap_pixels(images, self.max_pixels)
         prompt = self._processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True, **template_kw)
         inputs = self._processor(text=[prompt], images=images or None, padding=True, return_tensors="pt").to(self._input_device)
-        kw = self._gen_kwargs(temperature, max_new_tokens, stop, self._processor.tokenizer)
+        kw = self._gen_kwargs(temperature, max_new_tokens, stop, self._processor.tokenizer, int(inputs.input_ids.shape[1]))
         with torch.inference_mode():
             out = self._run_generate(inputs, kw)
         trimmed = out[:, inputs.input_ids.shape[1]:]

@@ -74,7 +74,8 @@ agent:
   max_images_per_step: 2              # số ảnh trung gian tối đa lấy từ 1 bước
   intermediate_image_max_side: 896    # cạnh dài tối đa ảnh trung gian khi gửi cho MLLM
   tool_image_max_side: 2000           # ảnh gốc lớn hơn sẽ được thu nhỏ trước khi đưa vào tool
-  max_new_tokens_per_step: 1536       # phản hồi bị cắt thì khối code không đóng được
+  max_new_tokens_per_step: 1024       # trần mỗi bước (model local dừng ngay khi khối code đầu tiên đóng)
+  force_max_tokens: 256               # lượt chốt đáp án: ngắn để model đưa đáp án ngay
   direct_max_tokens: 1536             # trả lời trực tiếp / fallback (bị cắt thì tách nhầm đáp án)
   stop_sequences: ["OBSERVATION:", "\nObservation:", "Observation:"]
   exec_timeout_sec: 180               # giới hạn thời gian 1 khối code (chỉ áp dụng trên Linux)
