@@ -7,6 +7,8 @@ Bản EN bám paper; các chỗ KHÁC paper (do môi trường chạy không ph�
 - System prompt có thêm phần "[MORE INSTRUCTIONS]" mà paper lược bỏ: quy tắc 1 khối code/lượt,
   dừng sau ACTION (không tự viết OBSERVATION), tự kiểm chứng ảnh trung gian, dòng `FALLBACK: <lý do>`
   và định dạng đáp án ngắn.
+- System prompt có thêm quy tắc chung khi đọc kết quả tool (tọa độ là pixel, tool cho kết quả cố định, kiểm tra phép
+  tính trước khi nghi tool) và yêu cầu viết ngắn; phần riêng của từng loại biểu đồ nằm ở chart_types.py.
 - Có thể chèn thêm "CHART TYPE GUIDE" (src/prompts/chart_types.py) — phần bổ sung của đồ án,
   bật/tắt bằng `agent.include_chart_type_guide`.
 - Ảnh trung gian được đính kèm vào OBSERVATION (visual self-verification); có thể tắt để ablation.
@@ -39,6 +41,12 @@ Additional instructions:
 • The chart image is stored in `chart_image` and the extracted chart metadata in the dict `metadata`.
 • Tools display intermediate images (highlighted bars, segments, axis ticks, legend markers). Inspect them to verify that the tool picked the right element before using its numeric output (visual self-verification). If it did not, adjust the parameters or use another tool.
 • Give the final answer as a single number, word or short phrase, without units unless the question asks for them.
+• Keep each turn short: THOUGHT in at most 2 sentences, and no comments inside the code.
+
+Reading tool outputs:
+• Coordinates returned by tools are PIXELS (origin at the top-left corner, y grows downward), not data values: convert them with the axis before computing with them.
+• Tools are deterministic: calling one again with the same arguments returns exactly the same result.
+• If a result is negative or implausible, check your own calculation first, before blaming the tool.
 
 Execution Instructions:
 • Execute one tool at a time and wait for results.
@@ -64,6 +72,12 @@ Hướng dẫn bổ sung:
 • Câu hỏi có thể bằng tiếng Việt nhưng chữ trên biểu đồ có thể bằng tiếng Anh: khi gọi tool hãy dùng ĐÚNG chữ hiển thị trên ảnh (nhãn trục, chú giải).
 • Các tool hiển thị ảnh trung gian (cột/đoạn được tô, mốc trục, ký hiệu chú giải). Hãy quan sát để kiểm chứng tool đã chọn đúng phần tử trước khi dùng kết quả số (tự kiểm chứng trực quan). Nếu sai, đổi tham số hoặc dùng tool khác.
 • Đáp án cuối là một con số, một từ hoặc cụm từ ngắn, không kèm đơn vị trừ khi câu hỏi yêu cầu.
+• Mỗi lượt viết ngắn: THOUGHT tối đa 2 câu, code không viết chú thích.
+
+Đọc kết quả tool:
+• Tọa độ do tool trả về là PIXEL (gốc ở góc trên-trái, y tăng xuống dưới), chưa phải giá trị: phải quy đổi qua trục rồi mới tính.
+• Tool cho kết quả cố định: gọi lại với cùng tham số sẽ ra y như cũ.
+• Nếu ra số âm hoặc vô lý, hãy kiểm tra phép tính của mình trước khi nghi ngờ tool.
 
 Hướng dẫn thực thi:
 • Thực thi từng tool một và chờ kết quả.
@@ -176,6 +190,16 @@ OBS_TRUNCATED_NOTE_EN = (
 OBS_TRUNCATED_NOTE_VI = (
     "Lưu ý: phản hồi của bạn bị cắt vì quá dài, chỉ phần code đã viết xong được thực thi. Lượt sau hãy viết ngắn, "
     "không viết chú thích dài."
+)
+OBS_REPEATED_EN = (
+    "Note: you just ran exactly the same code as the previous step. Tools are deterministic, so running it again changes "
+    "nothing. If you are using pixel coordinates as values, call axis_localizer and interpolate_pixel_to_value; otherwise "
+    "write different code or give the final ANSWER now."
+)
+OBS_REPEATED_VI = (
+    "Lưu ý: bạn vừa chạy lại đúng code của bước trước. Tool cho kết quả cố định nên chạy lại không thay đổi gì. Nếu đang "
+    "lấy tọa độ pixel làm giá trị, hãy gọi axis_localizer và interpolate_pixel_to_value; nếu không, hãy viết code khác "
+    "hoặc đưa ra ANSWER ngay."
 )
 FORCE_ANSWER_EN = (
     "No more steps are available, do NOT write any more code. Reply SHORT, exactly in this form:\n"

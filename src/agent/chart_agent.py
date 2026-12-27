@@ -374,6 +374,7 @@ class ChartAgent:
             no_code_text=self.prompts.obs_no_code,
             truncated_text=self.prompts.obs_truncated,
             truncated_note=self.prompts.obs_truncated_note,
+            repeated_note=self.prompts.obs_repeated,
             force_answer_text=self.prompts.force_answer,
             allow_fallback=cfg.enable_fallback,
             require_terminate=True,

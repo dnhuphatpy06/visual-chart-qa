@@ -836,3 +836,20 @@ def test_code_stop_only_on_react_steps_and_short_force_answer() -> None:
     assert mllm.flags[-2:] == [(True, 1024), (False, 256)]
     assert not any(flag for flag, _ in mllm.flags[:-2]) and not mllm.stop_at_code_end
     assert "THOUGHT:" in mllm.calls[-1][-1].text and "ANSWER:" in mllm.calls[-1][-1].text
+
+
+def test_repeated_code_note_and_reading_rules_follow_language() -> None:
+    """Lặp code: quan sát có lời nhắc đúng ngôn ngữ; system prompt có quy tắc chung, công thức dải chồng chỉ ở biểu đồ miền."""
+    from src.prompts.chart_types import render_chart_type_guide
+
+    for lang, note, rule in (("vi", "bạn vừa chạy lại đúng code", "Đọc kết quả tool"),
+                             ("en", "you just ran exactly the same code", "Reading tool outputs")):
+        mllm = ScriptedMLLM(META_AND_TYPE + [SAME_CODE] * 2 + ["ANSWER: 3\nTERMINATE"])
+        out = ChartAgent(mllm, config=ChartAgentConfig(lang=lang)).run(IMG, "What % is A?", sample_id="r")
+        assert out.answer == "3"
+        assert note in out.trace["steps"][1]["observation"] and note not in out.trace["steps"][0]["observation"]
+        system = next(m.text for m in mllm.calls[2] if m.role == "system")
+        assert rule in system and "get_edgepoints" not in system       # không kéo chuyện biểu đồ miền vào mọi loại
+        mark = "dải cao nhất" if lang == "vi" else "highest band"
+        assert mark in render_chart_type_guide("area", lang)
+        assert all(mark not in render_chart_type_guide(kind, lang) for kind in ("pie", "line", "bar_stacked"))

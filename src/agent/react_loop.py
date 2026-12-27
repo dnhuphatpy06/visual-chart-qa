@@ -54,6 +54,7 @@ class ReActProtocol:
         require_terminate: Đáp án chỉ được chấp nhận khi có TERMINATE (hoặc không còn code).
         truncated_text: Quan sát khi phản hồi bị cắt và không chạy được gì ("" = dùng `no_code_text`).
         truncated_note: Ghi thêm vào quan sát khi chỉ chạy được phần đầu của khối code bị cắt.
+        repeated_note: Ghi thêm vào quan sát khi model chạy lại đúng code của bước trước.
     """
 
     observation: Callable[[ExecutionResult, int, bool], str]
@@ -63,6 +64,10 @@ class ReActProtocol:
     require_terminate: bool = False
     truncated_text: str = ""
     truncated_note: str = ""
+    repeated_note: str = (
+        "Note: You just executed the exact same code as the previous step. "
+        "Do NOT repeat it — either write different code (with print()/display()) or output your final answer now."
+    )
 
 
 @dataclass
@@ -303,10 +308,7 @@ class ReActLoop:
             if unclosed and cut and self.protocol.truncated_note:
                 obs += "\n" + self.protocol.truncated_note
             if repeated:
-                obs += (
-                    "\nNote: You just executed the exact same code as the previous step. "
-                    "Do NOT repeat it — either write different code (with print()/display()) or output your final answer now."
-                )
+                obs += "\n" + self.protocol.repeated_note
             prev_code = norm_code
             saved_all = []
             if self.trace is not None:

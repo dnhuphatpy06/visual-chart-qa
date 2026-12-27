@@ -103,8 +103,8 @@ CHART_TYPES: dict[str, ChartTypeInfo] = {
             "area", "area", "area chart", "biểu đồ miền",
             "Like a line chart with the region under the line filled; in stacked area charts each band's value is its thickness (top minus bottom edge) at the x tick.",
             "Giống biểu đồ đường nhưng tô kín vùng dưới đường; với miền chồng, giá trị của mỗi dải là độ dày (biên trên trừ biên dưới) tại mốc x.",
-            "get_edgepoints(rgb_of_interest, ticker_label) -> [(x, top), (x, bottom)] -> interpolate both with axis_localizer('y') and subtract (stacked) or use the top (single area).",
-            "get_edgepoints(rgb_of_interest, ticker_label) -> [(x, top), (x, bottom)] -> nội suy cả hai bằng axis_localizer('y') rồi trừ (miền chồng) hoặc lấy biên trên (một miền).",
+            "get_edgepoints(rgb_of_interest, ticker_label) -> [(x, top), (x, bottom)] -> interpolate both with axis_localizer('y') and subtract (stacked) or use the top (single area). Sum of several adjacent stacked bands = value(top edge of the highest band) - value(bottom edge of the lowest band); the shared edge of two adjacent bands may differ by a few pixels, which is normal.",
+            "get_edgepoints(rgb_of_interest, ticker_label) -> [(x, top), (x, bottom)] -> nội suy cả hai bằng axis_localizer('y') rồi trừ (miền chồng) hoặc lấy biên trên (một miền). Tổng nhiều dải chồng liền nhau = giá trị(biên trên của dải cao nhất) - giá trị(biên dưới của dải thấp nhất); biên chung của hai dải kề nhau lệch vài pixel là bình thường.",
         ),
         ChartTypeInfo(
             "scatter", "scatter", "scatter plot", "biểu đồ phân tán",

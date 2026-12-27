@@ -35,6 +35,7 @@ class PromptSet:
         obs_no_code: Quan sát khi phản hồi không có khối code.
         obs_truncated: Quan sát khi phản hồi bị cắt ở giới hạn token nên không chạy được gì.
         obs_truncated_note: Ghi thêm khi chỉ chạy được phần đầu của khối code bị cắt.
+        obs_repeated: Ghi thêm khi model chạy lại đúng code của bước trước.
         force_answer: Yêu cầu chốt đáp án khi hết số bước hoặc không còn tiến triển.
         react_force_answer: Như trên cho ReAct (ablation).
         react_obs_no_action: Quan sát ReAct khi không có Action.
@@ -54,6 +55,7 @@ class PromptSet:
     obs_no_code: str
     obs_truncated: str
     obs_truncated_note: str
+    obs_repeated: str
     force_answer: str
     react_force_answer: str
     react_obs_no_action: str
@@ -159,6 +161,7 @@ _PROMPT_SETS = {
         obs_no_code=ap.OBS_NO_CODE_EN,
         obs_truncated=ap.OBS_TRUNCATED_EN,
         obs_truncated_note=ap.OBS_TRUNCATED_NOTE_EN,
+        obs_repeated=ap.OBS_REPEATED_EN,
         force_answer=ap.FORCE_ANSWER_EN,
         react_force_answer=rp.REACT_FORCE_ANSWER_EN,
         react_obs_no_action=rp.REACT_OBS_NO_ACTION_EN,
@@ -178,6 +181,7 @@ _PROMPT_SETS = {
         obs_no_code=ap.OBS_NO_CODE_VI,
         obs_truncated=ap.OBS_TRUNCATED_VI,
         obs_truncated_note=ap.OBS_TRUNCATED_NOTE_VI,
+        obs_repeated=ap.OBS_REPEATED_VI,
         force_answer=ap.FORCE_ANSWER_VI,
         react_force_answer=rp.REACT_FORCE_ANSWER_VI,
         react_obs_no_action=rp.REACT_OBS_NO_ACTION_VI,
