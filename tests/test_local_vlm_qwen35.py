@@ -71,3 +71,68 @@ def test_orchestrator_can_skip_chart_type_retry():
     assert n == 2 and meta["chart_type_canonical"] == "line"          # hành vi gốc: hỏi lại chart_type
     meta, n = run(False)
     assert n == 1 and meta["chart_type"] == "" and meta["chart_type_canonical"] == "other"                # tắt: chỉ một lượt metadata
+
+
+def test_qwen35_generate_forbids_math_sdpa_and_falls_back():
+    """Qwen3.5 sinh trong `sdpa_kernel` không có MATH; không có backend thì quay về mặc định; lỗi khác vẫn ném."""
+    import contextlib
+    import sys
+    import types
+
+    active: list = []
+
+    @contextlib.contextmanager
+    def fake_sdpa_kernel(backends):
+        active.append(backends)
+        try:
+            yield
+        finally:
+            active.pop()
+
+    class FakeOOM(RuntimeError):
+        pass
+
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(OutOfMemoryError=FakeOOM)
+    attention = types.ModuleType("torch.nn.attention")
+    attention.sdpa_kernel = fake_sdpa_kernel
+    attention.SDPBackend = types.SimpleNamespace(FLASH_ATTENTION="flash", EFFICIENT_ATTENTION="efficient", MATH="math")
+    fakes = {"torch": torch, "torch.nn": types.ModuleType("torch.nn"), "torch.nn.attention": attention}
+
+    class FakeModel:
+        def __init__(self, error: Exception | None = None):
+            self.error, self.seen = error, []
+
+        def generate(self, **kwargs):
+            self.seen.append(list(active))
+            if active and self.error is not None:
+                raise self.error
+            return "ok"
+
+    cfg = load_project_config()
+    saved = {name: sys.modules.get(name) for name in fakes}
+    sys.modules.update(fakes)
+    try:
+        def run(error=None):
+            mllm = build_mllm("qwen35_9b_4bit_local", cfg)
+            mllm._model = FakeModel(error)
+            return mllm, mllm._run_generate({}, {})
+
+        mllm, out = run()
+        assert out == "ok" and mllm._model.seen == [[["flash", "efficient"]]]
+
+        mllm, out = run(RuntimeError("No available kernel. Aborting execution."))
+        assert out == "ok" and mllm._model.seen[-1] == [] and not mllm._efficient_sdpa
+
+        for error in (FakeOOM("CUDA out of memory"), RuntimeError("lỗi khác")):
+            try:
+                run(error)
+                raise AssertionError("phải ném lỗi")
+            except type(error) as exc:
+                assert exc is error
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module

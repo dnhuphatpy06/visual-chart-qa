@@ -235,6 +235,7 @@ class LocalHFVLMClient(BaseMLLM):
         self.num_beams = num_beams
         self.max_tiles = max_tiles
         self.loop_repeats = int(loop_repeats or 0)
+        self._efficient_sdpa = family == "qwen3_5"     # xem `_run_generate`
         self._model: Any = None
         self._processor: Any = None
 
@@ -501,7 +502,7 @@ class LocalHFVLMClient(BaseMLLM):
         inputs = self._processor(text=[prompt], images=images or None, padding=True, return_tensors="pt").to(self._input_device)
         kw = self._gen_kwargs(temperature, max_new_tokens, stop, self._processor.tokenizer)
         with torch.inference_mode():
-            out = self._model.generate(**inputs, **kw)
+            out = self._run_generate(inputs, kw)
         trimmed = out[:, inputs.input_ids.shape[1]:]
         text = self._processor.batch_decode(trimmed, skip_special_tokens=True)[0]
         if self.family == "qwen3_5":
@@ -510,6 +511,37 @@ class LocalHFVLMClient(BaseMLLM):
         if "logits_processor" in kw:
             usage["loop_blocks"] = kw["logits_processor"][0].blocked
         return text, usage
+
+    def _run_generate(self, inputs: Any, kw: dict[str, Any]) -> Any:
+        """Gọi `model.generate`; với Qwen3.5 thì cấm backend SDPA "MATH".
+
+        Đo trên Kaggle T4 (torch 2.11): dù `attn_implementation="sdpa"`, lớp full-attention của Qwen3.5 vẫn chạy
+        bằng "MATH" (dựng ma trận N×N float32, VRAM tăng theo bình phương độ dài prompt nên agent bị tràn), trong
+        khi "EFFICIENT_ATTENTION" chạy được trên đúng cỡ tensor đó và tốn rất ít. Nếu PyTorch báo không có backend
+        nào chạy được thì quay về mặc định cho các lượt sau.
+
+        Args:
+            inputs: Đầu vào đã qua processor.
+            kw: Tham số sinh.
+
+        Returns:
+            Tensor token đầu ra.
+        """
+        if self._efficient_sdpa:
+            import torch
+            from torch.nn.attention import SDPBackend, sdpa_kernel
+
+            try:
+                with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
+                    return self._model.generate(**inputs, **kw)
+            except torch.cuda.OutOfMemoryError:
+                raise
+            except RuntimeError as exc:
+                if "No available kernel" not in str(exc):
+                    raise
+                print(f"[local_vlm] Không dùng được SDPA tiết kiệm bộ nhớ, quay về mặc định: {exc}")
+                self._efficient_sdpa = False
+        return self._model.generate(**inputs, **kw)
 
     def _internvl_pixels(self, images: list[Image.Image]) -> tuple[Any, list[int]]:
         """Tiền xử lý danh sách ảnh cho InternVL (tiling + chuẩn hóa).
