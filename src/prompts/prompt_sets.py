@@ -33,7 +33,9 @@ class PromptSet:
         metadata_extraction: Prompt trích metadata (N.1.3, có gợi ý tên loại biểu đồ).
         question_type: Mẫu prompt phân loại câu hỏi (chứa "{query}").
         obs_no_code: Quan sát khi phản hồi không có khối code.
-        force_answer: Yêu cầu chốt đáp án khi hết số bước.
+        obs_truncated: Quan sát khi phản hồi bị cắt ở giới hạn token nên không chạy được gì.
+        obs_truncated_note: Ghi thêm khi chỉ chạy được phần đầu của khối code bị cắt.
+        force_answer: Yêu cầu chốt đáp án khi hết số bước hoặc không còn tiến triển.
         react_force_answer: Như trên cho ReAct (ablation).
         react_obs_no_action: Quan sát ReAct khi không có Action.
         chart_type_only: Prompt chỉ hỏi `chart_type` (gọi lại một lần khi JSON metadata thiếu trường này).
@@ -50,6 +52,8 @@ class PromptSet:
     metadata_extraction: str
     question_type: str
     obs_no_code: str
+    obs_truncated: str
+    obs_truncated_note: str
     force_answer: str
     react_force_answer: str
     react_obs_no_action: str
@@ -153,6 +157,8 @@ _PROMPT_SETS = {
         metadata_type=lambda info: mp.build_metadata_type_prompt("en", info),
         question_type=mp.QUESTION_TYPE_PROMPT_TEMPLATE_EN,
         obs_no_code=ap.OBS_NO_CODE_EN,
+        obs_truncated=ap.OBS_TRUNCATED_EN,
+        obs_truncated_note=ap.OBS_TRUNCATED_NOTE_EN,
         force_answer=ap.FORCE_ANSWER_EN,
         react_force_answer=rp.REACT_FORCE_ANSWER_EN,
         react_obs_no_action=rp.REACT_OBS_NO_ACTION_EN,
@@ -170,6 +176,8 @@ _PROMPT_SETS = {
         metadata_type=lambda info: mp.build_metadata_type_prompt("vi", info),
         question_type=mp.QUESTION_TYPE_PROMPT_TEMPLATE_VI,
         obs_no_code=ap.OBS_NO_CODE_VI,
+        obs_truncated=ap.OBS_TRUNCATED_VI,
+        obs_truncated_note=ap.OBS_TRUNCATED_NOTE_VI,
         force_answer=ap.FORCE_ANSWER_VI,
         react_force_answer=rp.REACT_FORCE_ANSWER_VI,
         react_obs_no_action=rp.REACT_OBS_NO_ACTION_VI,

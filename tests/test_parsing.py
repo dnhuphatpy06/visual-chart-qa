@@ -46,3 +46,18 @@ def test_free_answer_parsing() -> None:
     """Đáp án tự do của baseline: bỏ code block, lấy câu kết luận."""
     assert parse_free_answer("Answer: 2016.", "zeroshot") == "2016"
     assert parse_free_answer("```python\nprint(1)\n```\nMy final answer is 40%", "cot") == "40%"
+
+
+def test_unclosed_code_block() -> None:
+    """Khối ```python bị cắt: lấy phần đã viết xong, không biến chữ "python" thành code, không bắt đáp án trong đó."""
+    from src.prompts.answer_parsing import extract_final_answer, extract_python_code
+
+    head = "THOUGHT 0: x\n\nACTION 0:\n```python\n"
+    assert extract_python_code(head + "a = 1\n# chú thích dài bị cắt # -") == "a = 1\n# chú thích dài bị cắt # -"
+    assert extract_python_code(head + "a = 1\nb = get_marker_rgb(legend_image, ") == "a = 1"
+    assert extract_python_code(head + "a = 1\nv = 1", drop_last_line=True) == "a = 1"
+    assert extract_python_code(head + "# chỉ có chú thích") is None
+    assert extract_python_code(head + "foo(") is None
+    assert extract_python_code("```python\nprint(1)\n```\ntiếp: ```python\nfoo(") == "print(1)"
+    assert extract_final_answer(head + "x = 1\n# ANSWER: 9\nfoo(") is None
+    assert extract_final_answer("ANSWER: 5\n```") == "5"

@@ -52,7 +52,7 @@ from src.tools.image_utils import (
     union_xyxy,
 )
 from src.tools.models_loader import OCRDetection, get_vision_registry
-from src.tools.text_utils import fuzzy_score, normalize_label, parse_tick_value, split_numeric_tokens
+from src.tools.text_utils import fuzzy_score, normalize_label, parse_tick_value, split_numeric_tokens, strip_accents
 from src.tools.tracing import chart_tool, emit_visual
 
 try:
@@ -284,11 +284,32 @@ def _find_marker_near_text(
     return best[1], best[2]
 
 
+def _looks_like_legend_line(line: str, term: str, terms: list[str]) -> bool:
+    """Cụm chữ OCR có giống dòng chú giải không (phân biệt với tiêu đề/câu văn có nhắc tên mục).
+
+    Args:
+        line: Nội dung cụm chữ OCR.
+        term: Mục chú giải đang tìm.
+        terms: Mọi mục chú giải.
+
+    Returns:
+        True nếu cụm chữ chỉ dài xấp xỉ `term`, hoặc ít nhất một nửa số ký tự thuộc các mục chú giải.
+    """
+    if len(line) <= len(term) + 3:
+        return True
+    rest = strip_accents(normalize_label(line))
+    total = len(rest.replace(" ", ""))
+    for key in sorted((strip_accents(normalize_label(t)) for t in terms), key=len, reverse=True):
+        rest = rest.replace(key, " ")
+    return total > 0 and len(rest.replace(" ", "")) <= total / 2
+
+
 def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_LegendEntry]:
     """Tìm các mục chú giải (chữ + marker) trên ảnh gốc.
 
     - Có `legend`: so khớp mờ từng mục với các cụm chữ OCR (kể cả khi nhiều mục bị OCR gộp vào một
-      dòng, ví dụ chú giải nằm ngang), rồi tìm marker bên trái.
+      dòng, ví dụ chú giải nằm ngang), rồi tìm marker bên trái. Tên mục thường lặp lại trong tiêu đề, nên ưu tiên
+      cụm chữ giống dòng chú giải, rồi cụm có marker màu; cụm không đạt cả hai bị bỏ.
     - Không có `legend`: coi mọi cụm chữ có marker màu ngay bên trái là một mục chú giải.
 
     Args:
@@ -306,7 +327,7 @@ def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_Lege
 
     if terms:
         for term in terms:
-            best: tuple[float, tuple[int, int, int, int]] | None = None
+            best: tuple[tuple[bool, bool, float], tuple[int, int, int, int]] | None = None
             for det in lines:
                 score = fuzzy_score(term, det.text)
                 bbox = det.bbox
@@ -314,8 +335,15 @@ def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_Lege
                     sub, sub_score = _sub_bbox(det, term)
                     if sub_score > score:
                         bbox, score = sub, sub_score
-                if score >= 70 and (best is None or score > best[0]):
-                    best = (score, bbox)
+                if score < 70:
+                    continue
+                like = _looks_like_legend_line(det.text, term, terms)
+                colored = _find_marker_near_text(arr, bg, bbox, require_color=True) is not None
+                if not (like or colored):     # chỉ là chữ nhắc tên mục trong tiêu đề/chú thích
+                    continue
+                rank = (like, colored, score)
+                if best is None or rank > best[0]:
+                    best = (rank, bbox)
             if best is None:
                 continue
             marker = _find_marker_near_text(arr, bg, best[1], require_color=False)
@@ -740,6 +768,31 @@ def _label_point(mask: np.ndarray, centroid: tuple[float, float]) -> tuple[int, 
     return int(xs[k]), int(ys[k])
 
 
+class MaskInfo(dict):
+    """Một mask của `segment_and_mark`: dict bình thường, nhưng in ra gọn.
+
+    `print(masks)` của agent đi thẳng vào observation; in nguyên mảng `segmentation` vừa tốn token vừa đẩy màu/vị
+    trí của các mask sau ra ngoài giới hạn `max_stdout_chars`.
+    """
+
+    _ORDER = ("label", "rgb", "bbox", "area", "centroid")
+    _HIDDEN = ("predicted_iou", "stability_score")
+
+    def __repr__(self) -> str:
+        """Các khóa hữu ích trước, mảng chỉ ghi kích thước."""
+        parts = []
+        for key in [k for k in self._ORDER if k in self] + [k for k in self if k not in self._ORDER + self._HIDDEN]:
+            value = self[key]
+            if isinstance(value, np.ndarray):
+                text = f"<array {'x'.join(map(str, value.shape))}>"
+            elif key == "centroid":
+                text = "(" + ", ".join(f"{v:.0f}" for v in value) + ")"
+            else:
+                text = repr(value)
+            parts.append(f"{key!r}: {text}")
+        return "{" + ", ".join(parts) + "}"
+
+
 @chart_tool("universal")
 def segment_and_mark(
     image: Image.Image,
@@ -810,7 +863,7 @@ def segment_and_mark(
         draw_label(draw, (x - font_size / 3, y - font_size / 2), str(m["label"]), size=font_size)
     if note:
         labeled = add_caption_banner(labeled, f"segment_and_mark: {len(masks)} masks{note}")
-    return labeled, masks
+    return labeled, [MaskInfo(m) for m in masks]
 
 
 # =============================================================================
@@ -1058,19 +1111,22 @@ def interpolate_pixel_to_value(
 
     Args:
         pixel: Tọa độ pixel cần quy đổi (y với trục dọc, x với trục ngang).
-        axis_values: Giá trị các mốc trục, ví dụ [0, 200, 400, 600].
+        axis_values: Giá trị các mốc trục, ví dụ [0, 200, 400, 600]; nhận cả chuỗi nhãn như "20%".
         axis_pixel_positions: Tọa độ pixel tương ứng, ví dụ [950, 850, 750, 650].
 
     Returns:
         Giá trị nội suy.
 
     Raises:
-        ValueError: Nếu có ít hơn 2 mốc hoặc hai danh sách không cùng độ dài.
+        ValueError: Nếu có ít hơn 2 mốc, hai danh sách không cùng độ dài, hoặc có mốc không đọc được thành số.
     """
     if len(axis_values) < 2 or len(axis_values) != len(axis_pixel_positions):
         raise ValueError("Cần ít nhất 2 cặp (giá trị trục, tọa độ pixel) khớp nhau để nội suy.")
+    parsed = [parse_tick_value(v) if isinstance(v, str) else v for v in axis_values]
+    if any(v is None for v in parsed):
+        raise ValueError(f"Mốc trục không đọc được thành số: {axis_values}")
     px = np.array(axis_pixel_positions, dtype=float)
-    vals = np.array(axis_values, dtype=float)
+    vals = np.array(parsed, dtype=float)
     if np.ptp(px) == 0:
         raise ValueError("Các mốc trục có cùng tọa độ pixel, không nội suy được.")
     slope, intercept = np.polyfit(px, vals, 1)

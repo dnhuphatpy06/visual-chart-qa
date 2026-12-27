@@ -5,8 +5,9 @@ Mỗi bước:
 2. Cắt phản hồi ngay sau khối code đầu tiên (bỏ phần OBSERVATION/ANSWER model tự bịa trước khi thấy kết quả).
 3. Nếu có FALLBACK (trước khối code) -> dừng, báo fallback. Nếu có đáp án cuối (trước khối code) -> dừng.
 4. Nếu có code -> thực thi trong executor; OBSERVATION = stdout/lỗi + ảnh trung gian (visual self-verification).
-   Nếu không có code -> nhắc lại định dạng.
-5. Hết `max_steps`: "fallback" (báo cho hệ thống gọi MLLM gốc) hoặc "force_answer" (yêu cầu model chốt đáp án).
+   Nếu không có code -> nhắc lại định dạng. Khối code bị cắt ở giới hạn token: chạy phần đã viết xong và báo cho model.
+5. Hết `max_steps`, hoặc `max_stalls` bước liên tiếp không tiến triển (lặp code / không có code):
+   "fallback" (báo cho hệ thống gọi MLLM gốc) hoặc "force_answer" (yêu cầu model chốt đáp án).
 
 Mọi bước được ghi vào `TraceRecorder`: phản hồi thô, THOUGHT, code, stdout, lỗi (ngắn + đầy đủ),
 lời gọi tool, ảnh (đường dẫn PNG) và ảnh nào thực sự được gửi cho model.
@@ -35,6 +36,7 @@ from src.prompts.answer_parsing import (
     extract_python_code,
     extract_thought,
     has_terminate,
+    has_unclosed_fence,
     strip_code_blocks,
     truncate_after_first_action,
 )
@@ -50,6 +52,8 @@ class ReActProtocol:
         force_answer_text: Yêu cầu chốt đáp án khi hết bước.
         allow_fallback: Có nhận diện "FALLBACK:" không (chỉ ChartAgent).
         require_terminate: Đáp án chỉ được chấp nhận khi có TERMINATE (hoặc không còn code).
+        truncated_text: Quan sát khi phản hồi bị cắt và không chạy được gì ("" = dùng `no_code_text`).
+        truncated_note: Ghi thêm vào quan sát khi chỉ chạy được phần đầu của khối code bị cắt.
     """
 
     observation: Callable[[ExecutionResult, int, bool], str]
@@ -57,6 +61,8 @@ class ReActProtocol:
     force_answer_text: str
     allow_fallback: bool = True
     require_terminate: bool = False
+    truncated_text: str = ""
+    truncated_note: str = ""
 
 
 @dataclass
@@ -65,7 +71,7 @@ class LoopResult:
 
     Attributes:
         answer: Đáp án (None nếu không có).
-        termination: "answer" | "fallback_requested" | "max_steps" | "forced_answer" | "mllm_error".
+        termination: "answer" | "fallback_requested" | "max_steps" | "stalled" | "forced_answer" | "mllm_error".
         steps: Số bước đã chạy.
         fallback_reason: Lý do fallback.
         last_reply: Phản hồi thô cuối cùng.
@@ -138,6 +144,7 @@ class ReActLoop:
         max_images_in_context: int = 3,
         image_max_side: int = 896,
         on_max_steps: str = "fallback",
+        max_stalls: int = 2,
     ):
         """Khởi tạo vòng lặp.
 
@@ -154,7 +161,9 @@ class ReActLoop:
             max_images_per_step: Ảnh tối đa mỗi bước.
             max_images_in_context: Ảnh trung gian tối đa trong ngữ cảnh.
             image_max_side: Cạnh dài tối đa của ảnh trung gian khi gửi.
-            on_max_steps: "fallback" | "force_answer".
+            on_max_steps: "fallback" | "force_answer" (áp dụng cả khi dừng sớm vì không tiến triển).
+            max_stalls: Số bước liên tiếp không tiến triển (chạy lại đúng code vừa chạy, hoặc không có code) thì dừng
+                vòng lặp; 0 = tắt.
         """
         self.mllm = mllm
         self.executor = executor
@@ -169,6 +178,7 @@ class ReActLoop:
         self.max_images_in_context = max_images_in_context
         self.image_max_side = image_max_side
         self.on_max_steps = on_max_steps
+        self.max_stalls = max_stalls
 
     def _add(self, messages: list[MultimodalMessage], role: str, text: str, images: list[Image.Image] | None = None, tag: str = "obs") -> None:
         """Thêm tin nhắn vào hội thoại và trace.
@@ -184,18 +194,19 @@ class ReActLoop:
         if self.trace is not None:
             self.trace.add_message(role, text, images, tag=tag)
 
-    def _decide(self, reply: str) -> tuple[str | None, str | None, str | None]:
+    def _decide(self, reply: str, cut: bool = False) -> tuple[str | None, str | None, str | None]:
         """Phân tích phản hồi: (fallback_reason, final_answer, code).
 
         Chỉ xét FALLBACK/ANSWER nằm TRƯỚC khối code (phần sau code là model tự bịa).
 
         Args:
             reply: Phản hồi đã cắt sau khối code đầu tiên.
+            cut: Phản hồi đã chạm giới hạn token (dòng cuối của khối code chưa đóng không đáng tin).
 
         Returns:
             Bộ ba (lý do fallback | None, đáp án | None, code | None).
         """
-        code = extract_python_code(reply)
+        code = extract_python_code(reply, drop_last_line=cut)
         prefix = reply.split("```", 1)[0] if code else reply
         fallback = detect_fallback(prefix) if self.protocol.allow_fallback else None
         answer = extract_final_answer(prefix)
@@ -217,6 +228,9 @@ class ReActLoop:
         n_tool_calls = n_tool_errors = n_exec_errors = 0
         last_reply = ""
         prev_code: str | None = None
+        stalls = 0
+        steps_run = 0
+        stalled = False
         for step in range(self.max_steps):
             try:
                 reply_raw = traced_generate(
@@ -226,9 +240,13 @@ class ReActLoop:
             except Exception as exc:  # noqa: BLE001
                 return LoopResult(None, "mllm_error", step, last_reply=last_reply, tool_calls=n_tool_calls,
                                   tool_errors=n_tool_errors, error=f"{type(exc).__name__}: {exc}"[:500], exec_errors=n_exec_errors)
+            steps_run = step + 1
+            completion = (getattr(self.mllm, "last_usage", None) or {}).get("completion_tokens") or 0
+            cut = completion >= self.max_new_tokens
             reply = truncate_after_first_action(reply_raw).strip()
             last_reply = reply
-            fallback, answer, code = self._decide(reply)
+            unclosed = has_unclosed_fence(reply)
+            fallback, answer, code = self._decide(reply, cut)
             step_rec = {
                 "step": step,
                 "raw_reply": reply_raw,
@@ -236,8 +254,14 @@ class ReActLoop:
                 "thought": extract_thought(reply),
                 "code": code,
                 "truncated": reply != reply_raw.strip(),
+                "cut_by_length": cut,
             }
-            self._add(messages, "assistant", reply, tag=f"step{step}_assistant")
+            # Lịch sử hội thoại không giữ phần đuôi bị cắt (thường là chú thích dài) để model khỏi chép lại
+            history = reply
+            if unclosed and (cut or not code):
+                head = reply.split("```", 1)[0].strip()[:600]
+                history = f"{head}\n```python\n{code}\n```" if code else f"{head}\n[... truncated ...]"
+            self._add(messages, "assistant", history, tag=f"step{step}_assistant")
 
             if fallback is not None:
                 step_rec.update(event="fallback_requested", fallback_reason=fallback)
@@ -250,7 +274,12 @@ class ReActLoop:
             if not code:
                 step_rec.update(event="no_code")
                 self._log_step(step_rec)
-                self._add(messages, "user", self.protocol.no_code_text, tag=f"step{step}_obs")
+                hint = self.protocol.truncated_text if (cut or unclosed) else ""
+                self._add(messages, "user", hint or self.protocol.no_code_text, tag=f"step{step}_obs")
+                stalls += 1
+                if self.max_stalls and stalls >= self.max_stalls:
+                    stalled = True
+                    break
                 continue
 
             res = self.executor.execute(code)
@@ -263,7 +292,11 @@ class ReActLoop:
             n_produced = len(res.displayed_images) + len(res.tool_visuals)
             obs = self.protocol.observation(res, n_produced if not self.visual_feedback else len(send), self.visual_feedback)
             norm_code = _normalize_code(code)
-            if prev_code is not None and norm_code == prev_code:
+            repeated = prev_code is not None and norm_code == prev_code
+            stalls = stalls + 1 if repeated else 0
+            if unclosed and cut and self.protocol.truncated_note:
+                obs += "\n" + self.protocol.truncated_note
+            if repeated:
                 obs += (
                     "\nNote: You just executed the exact same code as the previous step. "
                     "Do NOT repeat it — either write different code (with print()/display()) or output your final answer now."
@@ -287,26 +320,30 @@ class ReActLoop:
             )
             self._log_step(step_rec)
             self._add(messages, "user", obs, send, tag=f"step{step}_obs")
+            if self.max_stalls and stalls >= self.max_stalls:
+                stalled = True
+                break
 
-        # Hết số bước
+        # Hết số bước hoặc không còn tiến triển
+        unanswered = "stalled" if stalled else "max_steps"
         if self.on_max_steps == "force_answer":
             self._add(messages, "user", self.protocol.force_answer_text, tag="force")
             try:
                 reply = traced_generate(self.mllm, prune_images(messages, self.max_images_in_context), purpose="force_answer",
                                         trace=self.trace, max_tokens=self.max_new_tokens, stop=self.stop, log_prompt=False)
             except Exception as exc:  # noqa: BLE001
-                return LoopResult(None, "mllm_error", self.max_steps, last_reply=last_reply, tool_calls=n_tool_calls,
+                return LoopResult(None, "mllm_error", steps_run, last_reply=last_reply, tool_calls=n_tool_calls,
                                   tool_errors=n_tool_errors, error=f"{type(exc).__name__}: {exc}"[:500], exec_errors=n_exec_errors)
             self._add(messages, "assistant", reply, tag="force_reply")
             body = strip_code_blocks(reply)
             fb = detect_fallback(body) if self.protocol.allow_fallback else None
             ans = extract_final_answer(body)
             if self.trace is not None:
-                self.trace.stage("force_answer", reply=reply, answer=ans, fallback=fb)
+                self.trace.stage("force_answer", reply=reply, answer=ans, fallback=fb, reason=unanswered)
             if fb is not None:
-                return LoopResult(None, "fallback_requested", self.max_steps, fb, reply, n_tool_calls, n_tool_errors, exec_errors=n_exec_errors)
-            return LoopResult(ans, "forced_answer" if ans else "max_steps", self.max_steps, None, reply, n_tool_calls, n_tool_errors, exec_errors=n_exec_errors)
-        return LoopResult(None, "max_steps", self.max_steps, None, last_reply, n_tool_calls, n_tool_errors, exec_errors=n_exec_errors)
+                return LoopResult(None, "fallback_requested", steps_run, fb, reply, n_tool_calls, n_tool_errors, exec_errors=n_exec_errors)
+            return LoopResult(ans, "forced_answer" if ans else unanswered, steps_run, None, reply, n_tool_calls, n_tool_errors, exec_errors=n_exec_errors)
+        return LoopResult(None, unanswered, steps_run, None, last_reply, n_tool_calls, n_tool_errors, exec_errors=n_exec_errors)
 
     def _log_step(self, rec: dict) -> None:
         """Ghi bước vào trace (nếu có).

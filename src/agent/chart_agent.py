@@ -20,7 +20,8 @@ Luồng của một mẫu (mọi bước ghi vào trace):
    (cần agent và `metadata_repair_rounds` > 0: orchestrator.repair_axes hỏi lại thông tin trục -> stage "metadata_repair")
 4a. Không cần agent -> trả lời trực tiếp (prompt CoT N.2.2) -> route "direct_mllm".
 4b. Cần agent -> chọn ICL -> dựng prompt N.1 -> ReActLoop -> route "agent_loop";
-    FALLBACK / hết bước / lỗi -> trả lời trực tiếp -> route "fallback_mllm".
+    Hết bước hoặc `max_stalls` bước không tiến triển -> yêu cầu agent chốt đáp án (`on_max_steps: force_answer`).
+    FALLBACK / không chốt được đáp án / lỗi -> trả lời trực tiếp -> route "fallback_mllm".
 
 Usage:
     from src.agent.chart_agent import ChartAgent, ChartAgentConfig
@@ -87,11 +88,13 @@ class ChartAgentConfig:
     max_images_per_step: int = 2
     intermediate_image_max_side: int = 896
     tool_image_max_side: int = 2000
-    max_new_tokens_per_step: int = 768
+    max_new_tokens_per_step: int = 1536
+    direct_max_tokens: int = 1536
+    max_stalls: int = 2
     stop_sequences: list[str] = field(default_factory=lambda: ["OBSERVATION:", "\nObservation:"])
     exec_timeout_sec: float = 180.0
     max_stdout_chars: int = 2500
-    on_max_steps: str = "fallback"
+    on_max_steps: str = "force_answer"
     direct_answer_style: str = "cot"
     auto_display_tool_visuals: bool = True
 
@@ -238,7 +241,8 @@ class ChartAgent:
             (đáp án đã tách, phản hồi thô).
         """
         prompt = self.prompts.baseline(self.cfg.direct_answer_style).format(query=query)
-        resp = traced_generate(self.mllm, [MultimodalMessage("user", prompt, [image])], purpose=purpose, trace=trace, max_tokens=768)
+        resp = traced_generate(self.mllm, [MultimodalMessage("user", prompt, [image])], purpose=purpose, trace=trace,
+                               max_tokens=self.cfg.direct_max_tokens)
         return parse_free_answer(resp, self.cfg.direct_answer_style), resp
 
     def _observation(self, res: ExecutionResult, n_images: int, attached: bool) -> str:
@@ -367,6 +371,8 @@ class ChartAgent:
         protocol = ReActProtocol(
             observation=self._observation,
             no_code_text=self.prompts.obs_no_code,
+            truncated_text=self.prompts.obs_truncated,
+            truncated_note=self.prompts.obs_truncated_note,
             force_answer_text=self.prompts.force_answer,
             allow_fallback=cfg.enable_fallback,
             require_terminate=True,
@@ -376,7 +382,7 @@ class ChartAgent:
             max_new_tokens=cfg.max_new_tokens_per_step, stop=cfg.stop_sequences,
             visual_feedback=cfg.enable_visual_self_verification, include_tool_visuals=cfg.auto_display_tool_visuals,
             max_images_per_step=cfg.max_images_per_step, max_images_in_context=cfg.max_images_in_context,
-            image_max_side=cfg.intermediate_image_max_side, on_max_steps=cfg.on_max_steps,
+            image_max_side=cfg.intermediate_image_max_side, on_max_steps=cfg.on_max_steps, max_stalls=cfg.max_stalls,
         )
         res = loop.run(messages)
         out.tool_calls, out.tool_errors, out.raw_response = res.tool_calls, res.tool_errors, res.last_reply

@@ -749,3 +749,67 @@ def test_metadata_report_shows_raw_and_processing() -> None:
     assert "Phản hồi thô của model" in page and "Pipeline xử lý" in page and "Model viết (gộp các lượt)" in page
     assert "&quot;9/24&quot;, &quot;9/" in page and "Combination Chart" in page
 
+
+
+class _CutMLLM(ScriptedMLLM):
+    """Phản hồi bắt đầu bằng "CUT|" được coi là đã chạm giới hạn token."""
+
+    def generate(self, messages, temperature=None, max_tokens=None, stop=None) -> str:
+        """Bỏ tiền tố "CUT|" và báo số token sinh bằng trần."""
+        text = super().generate(messages, temperature, max_tokens, stop)
+        if text.startswith("CUT|"):
+            self.last_usage["completion_tokens"] = 10 ** 6
+            return text[4:]
+        return text
+
+
+META_AND_TYPE = [META_UNANNOTATED, '{"question_type": "numeric"}']
+SAME_CODE = 'THOUGHT: again.\nACTION:\n```python\nprint(arithmetic(1, 2, "add"))\n```'
+
+
+def _run(mllm, **config):
+    """Chạy ChartAgent tiếng Anh trên ảnh trắng."""
+    return ChartAgent(mllm, config=ChartAgentConfig(lang="en", **config)).run(IMG, "What % is A?", sample_id="r")
+
+
+def test_cut_code_block_runs_complete_part() -> None:
+    """Code bị cắt: chạy phần đã viết xong, báo cho model, không giữ phần đuôi bị cắt trong hội thoại."""
+    cut = 'CUT|THOUGHT 0: x\nACTION 0:\n```python\nprint(arithmetic(1, 2, "add"))\nv = 12\n# very long comm'
+    mllm = _CutMLLM(META_AND_TYPE + [cut, "ANSWER: 3\nTERMINATE"])
+    out = _run(mllm)
+    step = out.trace["steps"][0]
+    assert step["event"] == "executed" and step["stdout"].strip() == "3.0" and step["cut_by_length"]
+    assert "cut off" in step["observation"]
+    history = [m.text for m in mllm.calls[3] if m.role == "assistant"][-1]
+    assert "very long comm" not in history and history.count("```") == 2
+
+
+def test_cut_reply_without_runnable_code() -> None:
+    """Không còn câu lệnh nào chạy được: quan sát nói rõ là bị cắt."""
+    mllm = _CutMLLM(META_AND_TYPE + ["CUT|THOUGHT 0: x\nACTION 0:\n```python\nfoo(", "ANSWER: 3\nTERMINATE"])
+    out = _run(mllm)
+    assert out.trace["steps"][0]["event"] == "no_code" and out.answer == "3"
+    assert "cut off" in mllm.calls[3][-1].text
+
+
+def test_repeated_code_forces_answer() -> None:
+    """Lặp đúng code cũ hai lần liên tiếp: dừng sớm và bắt model chốt đáp án thay vì bỏ kết quả."""
+    mllm = ScriptedMLLM(META_AND_TYPE + [SAME_CODE] * 3 + ["ANSWER: 3\nTERMINATE"])
+    out = _run(mllm, max_steps=10)
+    assert out.answer == "3" and out.route == "agent_loop" and out.termination == "forced_answer"
+    assert len(out.trace["steps"]) == 3 and len(mllm.calls) == 6
+
+    mllm = ScriptedMLLM(META_AND_TYPE + ["THOUGHT: hmm", "THOUGHT: hmm", "ANSWER: 4\nTERMINATE"])
+    out = _run(mllm, max_steps=10)
+    assert out.answer == "4" and len(out.trace["steps"]) == 2
+
+
+def test_stalled_with_fallback_policy() -> None:
+    """on_max_steps="fallback": dừng sớm rồi gọi MLLM gốc; max_stalls=0 thì chạy đủ max_steps."""
+    mllm = ScriptedMLLM(META_AND_TYPE + [SAME_CODE] * 3 + ["My final answer is 5"])
+    out = _run(mllm, max_steps=10, on_max_steps="fallback")
+    assert out.route == "fallback_mllm" and out.answer == "5" and out.termination == "stalled"
+
+    mllm = ScriptedMLLM(META_AND_TYPE + [SAME_CODE] * 4 + ["My final answer is 5"])
+    out = _run(mllm, max_steps=4, on_max_steps="fallback", max_stalls=0)
+    assert out.termination == "max_steps" and len(out.trace["steps"]) == 4

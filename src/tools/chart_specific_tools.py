@@ -851,6 +851,41 @@ def _runs(column: np.ndarray) -> list[tuple[int, int]]:
     return list(zip(starts.tolist(), ends.tolist()))
 
 
+def _join_runs(runs: list[tuple[int, int]], gap: int) -> list[tuple[int, int]]:
+    """Gộp các đoạn chỉ cách nhau một khe nhỏ (vạch lưới, nét chữ cắt ngang một vùng tô).
+
+    Args:
+        runs: Các đoạn (đầu, cuối) theo thứ tự tăng dần.
+        gap: Khoảng cách tối đa (pixel) còn được gộp.
+
+    Returns:
+        Danh sách đoạn sau khi gộp.
+    """
+    joined: list[tuple[int, int]] = []
+    for start, end in runs:
+        if joined and start - joined[-1][1] - 1 <= gap:
+            joined[-1] = (joined[-1][0], end)
+        else:
+            joined.append((start, end))
+    return joined
+
+
+def _typical_thickness(target: np.ndarray, vertical: bool, gap: int) -> float:
+    """Bề dày điển hình của chuỗi: trung vị độ dài đoạn dài nhất trên các đường quét (cách nhau 4 pixel).
+
+    Args:
+        target: Mặt nạ bool của chuỗi.
+        vertical: True = quét theo cột.
+        gap: Khe tối đa được gộp.
+
+    Returns:
+        Số pixel (0 nếu chuỗi rỗng). Nét đường chỉ vài pixel, vùng tô của biểu đồ miền/cột dày hơn nhiều.
+    """
+    lines = target.T[::4] if vertical else target[::4]
+    lengths = [max(b - a + 1 for a, b in _join_runs(_runs(line), gap)) for line in lines if line.any()]
+    return float(np.median(lengths)) if lengths else 0.0
+
+
 @chart_tool("chart_specific")
 def get_edgepoints(
     image: Image.Image,
@@ -874,7 +909,7 @@ def get_edgepoints(
         chart_orientation: "vertical" (quét dọc tại nhãn trục x) hoặc "horizontal" (quét ngang tại
             nhãn trục y).
         lineplot_get_dot: True với biểu đồ đường (trả về 1 điểm giữa nét vẽ); False với biểu đồ vùng
-            (trả về 2 điểm biên).
+            (trả về 2 điểm biên). Bị bỏ qua nếu chuỗi là vùng tô dày (không phải nét đường).
         axis_threshold: Tỉ lệ ảnh quét tìm nhãn trục.
 
     Returns:
@@ -922,6 +957,13 @@ def get_edgepoints(
             "Hãy kiểm tra màu chuỗi hoặc làm sạch ảnh."
         )
 
+    extent = h if vertical else w
+    gap = max(4, int(0.012 * extent))
+    if lineplot_get_dot and _typical_thickness(target, vertical, gap) > 0.03 * extent:
+        # Model hay truyền lineplot_get_dot=True cho biểu đồ miền: một điểm giữa vùng tô không dùng để đo được
+        lineplot_get_dot = False
+        how += ", filled area: returning both boundaries"
+
     if lineplot_get_dot:
         # Chọn đoạn gần trung vị của các đoạn ở cột lân cận (bỏ qua nhiễu, chữ cùng màu)
         neighbor_centers = []
@@ -935,7 +977,8 @@ def get_edgepoints(
         mid_pt = int(round((best[0] + best[1]) / 2.0))
         points = [(used, mid_pt)] if vertical else [(mid_pt, used)]
     else:
-        lo, hi = min(r[0] for r in found), max(r[1] for r in found)
+        # Lấy đoạn liền dài nhất: chữ, vạch lưới cùng màu ở ngoài vùng tô không được kéo giãn biên
+        lo, hi = max(_join_runs(found, gap), key=lambda r: r[1] - r[0])
         points = [(used, lo), (used, hi)] if vertical else [(lo, used), (hi, used)]
 
     vis = overlay_mask(image, target, (255, 0, 0), 0.45, dim_rest=0.4)

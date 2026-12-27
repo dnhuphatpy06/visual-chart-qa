@@ -74,12 +74,16 @@ agent:
   max_images_per_step: 2              # số ảnh trung gian tối đa lấy từ 1 bước
   intermediate_image_max_side: 896    # cạnh dài tối đa ảnh trung gian khi gửi cho MLLM
   tool_image_max_side: 2000           # ảnh gốc lớn hơn sẽ được thu nhỏ trước khi đưa vào tool
-  max_new_tokens_per_step: 768
+  max_new_tokens_per_step: 1536       # phản hồi bị cắt thì khối code không đóng được
+  direct_max_tokens: 1536             # trả lời trực tiếp / fallback (bị cắt thì tách nhầm đáp án)
   stop_sequences: ["OBSERVATION:", "\nObservation:", "Observation:"]
   exec_timeout_sec: 180               # giới hạn thời gian 1 khối code (chỉ áp dụng trên Linux)
   max_stdout_chars: 2500
-  # Khi hết max_steps: "fallback" (gọi MLLM trả lời trực tiếp) | "force_answer" (yêu cầu agent chốt đáp án)
-  on_max_steps: fallback
+  # Dừng sớm khi từng này bước liên tiếp không tiến triển (chạy lại đúng code cũ hoặc không có code); 0 = tắt
+  max_stalls: 2
+  # Khi hết max_steps hoặc dừng sớm: "force_answer" (yêu cầu agent chốt đáp án từ các quan sát đã có) | "fallback"
+  # (bỏ kết quả của agent, gọi MLLM trả lời trực tiếp - như paper). force_answer không ra đáp án thì vẫn fallback.
+  on_max_steps: force_answer
   save_intermediate_images: true
 
 tools:

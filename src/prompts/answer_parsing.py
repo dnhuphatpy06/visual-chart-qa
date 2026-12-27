@@ -25,6 +25,7 @@ import re
 from typing import Any
 
 _CODE_BLOCK_RE = re.compile(r"```(?:python|py)?[ \t]*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+_OPEN_FENCE_RE = re.compile(r"```(?:python|py)?[ \t]*\n", re.IGNORECASE)
 _ANSWER_PATTERNS = (
     re.compile(r"(?:^|\n)\s*\**\s*ANSWER\s*\**\s*:\s*(.+)", re.IGNORECASE),
     re.compile(r"Final\s+Answer\s*\**\s*:\s*(.+)", re.IGNORECASE),
@@ -39,7 +40,7 @@ _THOUGHT_RE = re.compile(r"THOUGHT\s*\d*\s*:\s*(.*?)(?=\n\s*(?:ACTION|ANSWER|FAL
 
 
 def strip_code_blocks(text: str) -> str:
-    """Bỏ mọi khối ```...``` khỏi văn bản.
+    """Bỏ mọi khối ```...``` khỏi văn bản (kể cả khối ```python bị cắt, chưa có dấu đóng).
 
     Args:
         text: Văn bản.
@@ -47,7 +48,8 @@ def strip_code_blocks(text: str) -> str:
     Returns:
         Văn bản không còn khối code.
     """
-    return re.sub(r"```.*?```", " ", text or "", flags=re.DOTALL)
+    text = re.sub(r"```.*?```", " ", text or "", flags=re.DOTALL)
+    return re.sub(r"```(?:python|py)[ \t]*\n.*\Z", " ", text, flags=re.DOTALL | re.IGNORECASE)
 
 
 def _clean(ans: str) -> str:
@@ -134,14 +136,51 @@ def extract_thought(text: str | None) -> str:
     return head.strip()
 
 
-def extract_python_code(text: str | None) -> str | None:
+def has_unclosed_fence(text: str | None) -> bool:
+    """Phản hồi còn khối ``` mở mà chưa đóng (thường do bị cắt ở giới hạn token).
+
+    Args:
+        text: Phản hồi.
+
+    Returns:
+        True nếu số dấu ``` là lẻ.
+    """
+    return (text or "").count("```") % 2 == 1
+
+
+def _complete_prefix(code: str) -> str | None:
+    """Phần đầu dài nhất của đoạn code bị cắt mà vẫn là Python hợp lệ và có ít nhất một câu lệnh.
+
+    Args:
+        code: Mã bị cắt giữa chừng.
+
+    Returns:
+        Mã chạy được, hoặc None nếu không còn câu lệnh nào.
+    """
+    lines = code.rstrip().splitlines()
+    while lines:
+        source = "\n".join(lines).strip()
+        try:
+            if ast.parse(source).body:
+                return source
+        except SyntaxError:
+            pass
+        lines.pop()
+    return None
+
+
+def extract_python_code(text: str | None, drop_last_line: bool = False) -> str | None:
     """Tách khối code Python ĐẦU TIÊN (mỗi bước chỉ thực thi một hành động).
 
     Hỗ trợ cả trường hợp model quên rào ``` nhưng viết code ngay sau "ACTION i:" (như ví dụ N.1.4
     của paper ở bước 7): khi đó lấy các dòng sau ACTION tới OBSERVATION/ANSWER.
 
+    Khối ```python bị cắt (chưa có dấu đóng) vẫn lấy được phần đầu gồm các câu lệnh đã viết xong.
+
     Args:
         text: Phản hồi.
+        drop_last_line: Bỏ dòng cuối của khối chưa đóng (dùng khi biết phản hồi bị cắt ở giới hạn token, dòng cuối có
+            thể dở dang mà vẫn đúng cú pháp, vd `x = 12` bị cắt còn `x = 1`).
 
     Returns:
         Mã nguồn hoặc None.
@@ -151,6 +190,13 @@ def extract_python_code(text: str | None) -> str | None:
     if m:
         code = m.group(1).strip()
         return code or None
+    if has_unclosed_fence(text):
+        fence = _OPEN_FENCE_RE.match(text, text.rfind("```"))
+        if fence:
+            code = text[fence.end():]
+            if drop_last_line:
+                code = "\n".join(code.rstrip().splitlines()[:-1])
+            return _complete_prefix(code)
     m = re.search(r"(?:ACTION\s*\d*|Action)\s*:\s*\n(.*?)(?=\n\s*(?:OBSERVATION|Observation|ANSWER|Final Answer|THOUGHT|Thought)\b|\Z)", text, re.DOTALL)
     if m:
         code = m.group(1).strip().strip("`").strip()

@@ -22,7 +22,7 @@ class SystemOutput:
     Attributes:
         answer: Đáp án cuối (chuỗi đã tách).
         route: "baseline" | "direct_mllm" | "agent_loop" | "fallback_mllm" | "react".
-        termination: Cách kết thúc ("direct", "answer", "fallback_requested", "max_steps", "forced_answer", "error"...).
+        termination: Cách kết thúc ("direct", "answer", "fallback_requested", "max_steps", "stalled", "forced_answer", "error"...).
         steps: Số bước ReAct (0 với baseline/direct).
         latency_sec: Tổng thời gian xử lý mẫu.
         raw_response: Phản hồi thô cuối cùng của MLLM (để kiểm tra parser).

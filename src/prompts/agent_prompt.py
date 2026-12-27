@@ -161,12 +161,29 @@ OBS_NO_CODE_VI = (
     "OBSERVATION: Không tìm thấy khối mã ```python```. Hãy viết MỘT khối code gọi công cụ, "
     "hoặc kết thúc bằng ANSWER: <đáp án> và TERMINATE (hoặc FALLBACK: <lý do>)."
 )
+OBS_TRUNCATED_EN = (
+    "OBSERVATION: Your reply was cut off because it was too long, so nothing was executed. Rewrite it SHORT: THOUGHT in "
+    "at most 2 sentences, ONE ```python``` block without long comments, and close the block."
+)
+OBS_TRUNCATED_VI = (
+    "OBSERVATION: Phản hồi bị cắt vì quá dài nên chưa thực thi được gì. Hãy viết lại NGẮN GỌN: THOUGHT tối đa 2 câu, "
+    "MỘT khối ```python``` không kèm chú thích dài, và nhớ đóng khối."
+)
+OBS_TRUNCATED_NOTE_EN = (
+    "Note: your reply was cut off because it was too long; only the complete part of the code was executed. "
+    "Keep the next reply short and do not write long comments."
+)
+OBS_TRUNCATED_NOTE_VI = (
+    "Lưu ý: phản hồi của bạn bị cắt vì quá dài, chỉ phần code đã viết xong được thực thi. Lượt sau hãy viết ngắn, "
+    "không viết chú thích dài."
+)
 FORCE_ANSWER_EN = (
-    "The maximum number of steps has been reached. Based on all observations so far, reply now with "
+    "No more steps are available, do NOT write any more code. Based on all observations so far, reply now with "
     "ANSWER: <your answer> and TERMINATE, or FALLBACK: <reason> if the tool results are unreliable."
 )
 FORCE_ANSWER_VI = (
-    "Đã hết số bước cho phép. Dựa trên mọi quan sát đến giờ, hãy trả lời ngay ANSWER: <đáp án> và TERMINATE, "
+    "Không còn bước nào nữa, KHÔNG viết thêm code. Dựa trên mọi quan sát đến giờ, hãy trả lời ngay "
+    "ANSWER: <đáp án> và TERMINATE, "
     "hoặc FALLBACK: <lý do> nếu kết quả tool không đáng tin cậy."
 )
 
