@@ -33,7 +33,8 @@ from src.tools.models_loader import (
     configure_vision_models,
     get_vision_registry,
 )
-from src.tools.tracing import TOOL_REGISTRY, capture_tool_calls, emit_visual
+from src.tools.tracing import (TOOL_REGISTRY, capture_tool_calls, clear_tool_cache, configure_tool_cache, emit_visual,
+                               tool_cache_stats)
 from src.tools.universal_tools import (
     LegendMapping,
     annotate_legend,
@@ -120,11 +121,14 @@ __all__ = [
     "UNIVERSAL_TOOLS",
     "VisionModelsRegistry",
     "capture_tool_calls",
+    "clear_tool_cache",
     "configure_from_config",
+    "configure_tool_cache",
     "configure_vision_models",
     "crop",
     "emit_visual",
     "get_vision_registry",
+    "tool_cache_stats",
     "tool_names_for",
     "tools_namespace",
     "zoom",

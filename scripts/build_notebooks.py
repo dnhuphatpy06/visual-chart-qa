@@ -166,6 +166,60 @@ ENV_CODE = code('''
     print("tools.device =", cfg["tools"]["device"], "| code version:", code_version())
 ''')
 
+# Prompt P1 (metadata) cho Qwen3.5-9B trên ViChartX, đã thử ở notebook 00b; notebook 06 dùng lại nguyên văn
+METADATA_PROMPT_QWEN35_VI = """Hướng dẫn:
+Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ phân tích ảnh biểu đồ dữ liệu.
+Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đối tượng JSON với đúng các khóa dưới đây. Trả lời thẳng, không giải thích ngoài JSON.
+
+Các khóa cần trả về:
+- "chart_type_evidence": MỘT câu (tối đa 40 từ) giải thích loại biểu đồ bằng đặc điểm của chính loại đó NHÌN THẤY trên ảnh này (hình dạng phần tử dữ liệu, hệ trục, cách sắp xếp). Không chỉ lặp lại tên loại, tiêu đề hay chủ đề. Viết khóa này TRƯỚC "chart_type".
+- "chart_type": chỉ ghi MỘT nhãn hợp lệ sau, chép đúng nguyên văn (kể cả dấu gạch dưới), không dịch:
+  "bar_vertical" (cột đứng mọc từ trục hoành, gồm cả cột nhóm và histogram),
+  "bar_horizontal" (thanh nằm ngang, hạng mục ở trục tung),
+  "bar_stacked" (các cột RỜI NHAU, giữa hai cột có khoảng trống; mỗi cột chia thành nhiều đoạn màu nối tiếp),
+  "line" (một hay nhiều đường, không tô vùng bên dưới),
+  "area" (vùng màu tô kín liền mạch, kể cả miền chồng),
+  "combination" (kết hợp nhiều dạng như cột và đường, thường có hai trục tung trái và phải),
+  "pie" (hình tròn hoặc vành khuyên, một hay nhiều vòng, chia miếng theo góc),
+  "radar" (các trục tỏa từ tâm, điểm giá trị nối thành đa giác khép kín),
+  "rose" (các múi quạt cùng góc, bán kính khác nhau),
+  "treemap" (các hình chữ nhật ghép sát lát kín khung),
+  "box" (hộp có vạch trung vị và râu),
+  "heatmap" (lưới ô, màu đậm nhạt thể hiện giá trị).
+- "title": tiêu đề chính xác như hiển thị (giữ nguyên ngôn ngữ trên ảnh).
+- "legend": danh sách hoặc dict mọi mục chú giải (giữ nguyên chữ trên ảnh).
+- "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
+- "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
+- "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
+- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Chỉ ghi "right_y_axis_tickers" khi thật sự có trục tung phải.
+- "annotation_type": "annotated" hoặc "unannotated". Chỉ xét GIÁ TRỊ DỮ LIỆU của từng phần tử (cột, điểm, miếng, múi, ô...).
+  - "annotated": phần lớn hoặc tất cả phần tử dữ liệu có giá trị số của chính nó in ngay trên hoặc cạnh phần tử đó (nhãn trên cột, trên miếng, trên ô, trên điểm...).
+  - "unannotated": các phần tử dữ liệu không có giá trị số riêng hoặc chỉ một hai phần tử được ghi số; muốn biết giá trị phải đọc ước lượng theo trục, lưới, độ lớn hình học hoặc màu.
+  KHÔNG tính các số sau (đây không phải giá trị dữ liệu của phần tử):
+    số mốc trên các trục (trục hoành, trục tung, trục bán kính) hoặc trên đường lưới/vòng lưới đồng tâm;
+     số trong chú giải hoặc thang màu;
+     số trong tiêu đề, chú thích, nguồn;
+     số tổng đặt riêng;
+     số là tên của hạng mục.
+- "visual_description": tóm tắt ngắn gọn cấu trúc trực quan của biểu đồ.
+
+Quy tắc định dạng đầu ra:
+- Chỉ xuất MỘT đối tượng JSON hợp lệ, không bọc trong ```, không thêm chữ nào trước hoặc sau.
+- Mỗi mốc trục là MỘT chuỗi trong ngoặc kép: ["0%", "20%"], KHÔNG viết [0%, 20%]. Chép đúng như in trên ảnh.
+- Nhiều nhãn GIỐNG NHAU liền nhau thì chỉ ghi MỘT lần. Không có thông tin thì để "" hoặc [].
+- Ghi các khóa theo đúng thứ tự trên."""
+
+# Qwen3.5: cài transformers mới + bitsandbytes (dùng cho 00b và 06)
+QWEN35_PIP_CODE = code('''
+    # Qwen3.5 cần transformers mới nhất (AutoModelForMultimodalLM) + bitsandbytes cho 4/8-bit; chạy TRƯỚC khi import transformers
+    !pip install -q -U transformers accelerate bitsandbytes 2>&1 | tail -n 3
+    import transformers
+    if not hasattr(transformers, "AutoModelForMultimodalLM"):   # bản PyPI chưa có thì cài từ nhánh main
+        !pip install -q "transformers @ git+https://github.com/huggingface/transformers.git@main" 2>&1 | tail -n 3
+        raise SystemExit("Đã cài transformers từ nhánh main: KHỞI ĐỘNG LẠI kernel rồi chạy lại từ ô đầu.")
+    print("transformers", transformers.__version__, "| AutoModelForMultimodalLM:", hasattr(transformers, "AutoModelForMultimodalLM"))
+''')
+
 VISION_SETUP_CODE = code('''
     # Công cụ thị giác của ChartAgent: Tesseract (apt) + EasyOCR + SAM
     from src.experiments.environment import ensure_sam_weights, install_ocr_packages
@@ -567,6 +621,116 @@ VISION_STATS_CODE = code('''
 AGENT_STANDARD = ([SETUP_MD, SETUP_CODE, PIP_CODE, ENV_CODE, VISION_SETUP_CODE] + STANDARD[4:17]
                   + [AGENT_ANALYSIS_MD, AGENT_ANALYSIS_CODE, GALLERY_CODE, VISION_STATS_CODE] + STANDARD[17:])
 
+# ---- Riêng notebook 06: cấu hình metadata của 00b, cache theo ảnh, log chi tiết ----
+AGENT_CACHE_MD = md('''
+    ## 1b. Cấu hình metadata, cache theo ảnh và log
+    - **Metadata** trích đúng như đã thử ở notebook `00b`: một prompt duy nhất (`METADATA_PROMPT_OVERRIDE`), không chia
+      hai lượt, không phân biệt area/bar, không hỏi lại trục / `chart_type`, tối đa 1024 token.
+    - **Cache theo ảnh** (một ảnh có nhiều câu hỏi):
+      - metadata ghi ra `CACHE_DIR/metadata_<model>.jsonl` (giữ được khi chạy tiếp; muốn dùng ở phiên sau thì đưa file
+        vào một Kaggle Dataset rồi đặt `CACHE_SEED` là đường dẫn file đó). Đổi model hoặc prompt thì cache tự bỏ qua;
+      - kết quả tool (SAM, OCR, định vị trục...) giữ trong RAM cho `TOOL_CACHE_IMAGES` ảnh gần nhất.
+      - **Không cache suy luận**: phân loại câu hỏi, trả lời trực tiếp và mọi bước ReAct luôn chạy lại.
+    - **Log** (`LOG_DETAIL = "full"`): in mọi ảnh / câu hỏi / bước ReAct / lời gọi tool và ghi `run.log` trong thư mục
+      kết quả (output notebook dài bị cắt thì đọc file này). Dòng `[cache]` / `CACHE HIT` là kết quả lấy lại.
+''')
+
+AGENT_CACHE_CODE = code('''
+    import shutil
+    from pathlib import Path
+    from src.config import deep_update
+
+    METADATA_CACHE_PATH = Path(CACHE_DIR) / f"metadata_{MODEL or 'default'}.jsonl"
+    if CACHE_SEED and not METADATA_CACHE_PATH.exists():     # dùng lại cache metadata của phiên trước
+        METADATA_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(CACHE_SEED, METADATA_CACHE_PATH)
+        print("Đã nạp cache metadata từ", CACHE_SEED)
+
+    AGENT_OVERRIDES = {"agent": {
+        "metadata_prompt": METADATA_PROMPT_OVERRIDE,
+        "question_prompt": QUESTION_PROMPT_OVERRIDE,
+        "question_classifier": QUESTION_CLASSIFIER,
+        "two_step_metadata": TWO_STEP_METADATA and not (METADATA_PROMPT_OVERRIDE or SPLIT_CLASSIFICATION),
+        "split_classification": SPLIT_CLASSIFICATION,
+        "disambiguate_area_stacked": DISAMBIGUATE_AREA_STACKED,
+        "metadata_repair_rounds": REPAIR_ROUNDS,
+        "metadata_max_tokens": METADATA_MAX_TOKENS,
+        "retry_chart_type": RETRY_CHART_TYPE,
+        "metadata_image_max_side": cfg["agent"].get("tool_image_max_side"),   # cùng cỡ ảnh như 00b
+        "metadata_cache_path": str(METADATA_CACHE_PATH) if USE_METADATA_CACHE else None,
+        "tool_cache": USE_TOOL_CACHE,
+        "tool_cache_images": TOOL_CACHE_IMAGES,
+    }}
+    OVERRIDES = deep_update(AGENT_OVERRIDES, OVERRIDES)     # giá trị bạn đặt trong OVERRIDES được ưu tiên
+    print({k: v for k, v in OVERRIDES["agent"].items() if k not in ("metadata_prompt", "question_prompt")})
+''')
+
+AGENT_GROUP_CODE = code('''
+    # Xếp các câu hỏi cùng một ảnh liền nhau (giữ thứ tự ảnh xuất hiện đầu) để cache tool trong RAM dùng lại được
+    if GROUP_BY_IMAGE:
+        first_pos = {}
+        for i, s in enumerate(samples):
+            first_pos.setdefault(s.image_path, i)
+        samples = sorted(samples, key=lambda s: first_pos[s.image_path])     # sorted() ổn định
+    n_images = len({s.image_path for s in samples})
+    print(f"{len(samples)} câu hỏi trên {n_images} ảnh (trung bình {len(samples) / max(1, n_images):.1f} câu/ảnh)")
+''')
+
+AGENT_DEMO_CODE = code('''
+    from src.experiments import run_experiment
+    from src.visualization import show_trace
+
+    demo_dirs = {}
+    for name in EXPERIMENTS:
+        demo_dirs[name] = run_experiment(name, samples[:DEMO_SAMPLES], out_root=DEMO_ROOT, model=MODEL, lang=LANG,
+                                         overrides=OVERRIDES, demo_samples=DEMO_SAMPLES, cfg=cfg, resume=False,
+                                         write_report=False, log_detail=LOG_DETAIL)
+''')
+
+AGENT_RUN_CODE = code('''
+    from src.experiments import release_mllm
+    from src.experiments.registry import exp_model_key, get_experiment
+
+    def image_boundary(i):
+        # Dời mốc chia lô tới đầu ảnh kế tiếp để các câu của một ảnh không bị tách sang hai lô
+        while GROUP_BY_IMAGE and 0 < i < len(samples) and samples[i].image_path == samples[i - 1].image_path:
+            i += 1
+        return i
+
+    lo = image_boundary(START_IDX)
+    hi = len(samples) if END_IDX is None else image_boundary(END_IDX)
+    batch_samples = samples[lo:hi]
+    shard_tag = f"__{START_IDX}_{END_IDX or 'end'}" if (START_IDX or END_IDX is not None) else ""
+    if shard_tag:
+        print(f"Chạy lô [{lo}:{hi}] -> {len(batch_samples)}/{len(samples)} mẫu")
+    run_dirs = {}
+    for name in EXPERIMENTS:
+        mkey = exp_model_key(get_experiment(cfg, name), cfg, MODEL)
+        rname = f"{name}__{mkey}{shard_tag}"
+        run_dirs[name] = run_experiment(name, batch_samples, out_root=OUT_ROOT, model=MODEL, lang=LANG,
+                                        limit=LIMIT, overrides=OVERRIDES, demo_samples=0, cfg=cfg, resume=True,
+                                        run_name=rname, log_detail=LOG_DETAIL)
+    run_dirs
+''')
+
+AGENT_STATS_CODE = code('''
+    # Thống kê cache: metadata (hit/miss, giây tiết kiệm), tool và OCR/SAM (cộng dồn cả lượt demo trong phiên này)
+    for name, d in run_dirs.items():
+        for fname in ("vision_stats.json", "cache_stats.json"):
+            p = d / fname
+            if p.exists():
+                print(name, fname, ":", p.read_text(encoding="utf-8"))
+        print("Log chi tiết:", d / "run.log")
+''')
+
+_AGENT_06 = list(AGENT_STANDARD)
+_AGENT_06[_AGENT_06.index(DEMO_CODE)] = AGENT_DEMO_CODE
+_AGENT_06[_AGENT_06.index(RUN_CODE)] = AGENT_RUN_CODE
+_AGENT_06[_AGENT_06.index(VISION_STATS_CODE)] = AGENT_STATS_CODE
+_AGENT_06.insert(_AGENT_06.index(DATA_CODE) + 1, AGENT_GROUP_CODE)
+_AGENT_06[_AGENT_06.index(ENV_CODE) + 1:_AGENT_06.index(ENV_CODE) + 1] = [AGENT_CACHE_MD, AGENT_CACHE_CODE]
+_AGENT_06.insert(_AGENT_06.index(PIP_CODE) + 1, QWEN35_PIP_CODE)
+
 NOTEBOOKS["06_chartagent.ipynb"] = [
     header("E6 — ChartAgent đầy đủ", '''
         Tái cài đặt ChartAgent (ACL 2026):
@@ -579,9 +743,34 @@ NOTEBOOKS["06_chartagent.ipynb"] = [
         4. **Fallback** về MLLM gốc khi tool không đáng tin hoặc hết số bước.
 
         Phần cứng: Kaggle 2×T4 — MLLM ở `cuda:0`, SAM + OCR ở `cuda:1`.
+
+        **Lần chạy này:** nhánh `vichartx/test-qwen-35-9b`, Qwen3.5-9B (4-bit), trích metadata như đã thử ở notebook
+        `00b`, cache metadata + kết quả tool theo ảnh (không cache suy luận), log chi tiết từng ảnh (mục 1b).
     ''' + SAVED_INFO.format(extra=AGENT_EXTRA)),
-    config_cell(["E6_chartagent"]),
-] + AGENT_STANDARD
+    config_cell(["E6_chartagent"], extra='''
+        BRANCH = "vichartx/test-qwen-35-9b"  # code cache + log nằm ở nhánh này (PHẢI đã push lên GitHub)
+        MODEL = "qwen35_9b_4bit_local"     # Qwen3.5-9B 4-bit NF4 (configs/models.yaml; bản 8-bit: "qwen35_9b_8bit_local")
+        # ---- Trích metadata: giữ đúng cấu hình đã thử ở notebook 00b ----
+        QUESTION_CLASSIFIER = "llm"        # "llm" | "rule"
+        TWO_STEP_METADATA = False          # False = một prompt duy nhất
+        SPLIT_CLASSIFICATION = False
+        DISAMBIGUATE_AREA_STACKED = False
+        REPAIR_ROUNDS = 0                  # 0 = không hỏi lại trục
+        METADATA_MAX_TOKENS = 1024
+        RETRY_CHART_TYPE = False
+        METADATA_PROMPT_OVERRIDE = """@@PROMPT@@"""
+        QUESTION_PROMPT_OVERRIDE = None    # chuỗi prompt thay cho P2, phải chứa {query}
+        # ---- Cache theo ảnh và log ----
+        # Cache chỉ có ích khi một ảnh có nhiều câu hỏi trong tập chạy; PER_TYPE = 0 lấy MỌI câu hỏi của dataset
+        USE_METADATA_CACHE = True          # metadata của mỗi ảnh chỉ trích một lần
+        USE_TOOL_CACHE = True              # tool gọi lại trên cùng ảnh với cùng tham số lấy từ cache
+        TOOL_CACHE_IMAGES = 4              # số ảnh gần nhất giữ kết quả tool trong RAM
+        GROUP_BY_IMAGE = True              # chạy các câu cùng ảnh liền nhau
+        CACHE_DIR = f"{WORK}/cache"
+        CACHE_SEED = None                  # đường dẫn file metadata_*.jsonl của phiên trước (tùy chọn)
+        LOG_DETAIL = "full"                # "full" | "short" | None (chỉ in mỗi 10 mẫu)
+    '''.replace("@@PROMPT@@", METADATA_PROMPT_QWEN35_VI.replace("\n", "\n        "))),
+] + _AGENT_06
 
 # ----------------------------------------------------------------------------------------------
 # 00: kiểm tra môi trường + tool (không cần MLLM)
@@ -669,49 +858,6 @@ NOTEBOOKS["00_setup_and_tools_check.ipynb"] = [
 
 
 # ----------------------------------------------------------------------------------------------
-METADATA_PROMPT_QWEN35_VI = """Hướng dẫn:
-Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ phân tích ảnh biểu đồ dữ liệu.
-Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đối tượng JSON với đúng các khóa dưới đây. Trả lời thẳng, không giải thích ngoài JSON.
-
-Các khóa cần trả về:
-- "chart_type_evidence": MỘT câu (tối đa 40 từ) giải thích loại biểu đồ bằng đặc điểm của chính loại đó NHÌN THẤY trên ảnh này (hình dạng phần tử dữ liệu, hệ trục, cách sắp xếp). Không chỉ lặp lại tên loại, tiêu đề hay chủ đề. Viết khóa này TRƯỚC "chart_type".
-- "chart_type": chỉ ghi MỘT nhãn hợp lệ sau, chép đúng nguyên văn (kể cả dấu gạch dưới), không dịch:
-  "bar_vertical" (cột đứng mọc từ trục hoành, gồm cả cột nhóm và histogram),
-  "bar_horizontal" (thanh nằm ngang, hạng mục ở trục tung),
-  "bar_stacked" (mỗi cột chia thành nhiều đoạn màu nối tiếp, kể cả chồng 100%),
-  "line" (một hay nhiều đường, không tô vùng bên dưới),
-  "area" (vùng màu tô kín liền mạch, kể cả miền chồng),
-  "combination" (kết hợp nhiều dạng như cột + đường, thường có hai trục tung trái và phải),
-  "pie" (hình tròn hoặc vành khuyên, một hay nhiều vòng, chia miếng theo góc),
-  "radar" (các trục tỏa từ tâm, điểm giá trị nối thành đa giác khép kín),
-  "rose" (các múi quạt cùng góc, bán kính khác nhau),
-  "treemap" (các hình chữ nhật ghép sát lát kín khung),
-  "box" (hộp có vạch trung vị và râu),
-  "heatmap" (lưới ô, màu đậm nhạt thể hiện giá trị).
-- "title": tiêu đề chính xác như hiển thị (giữ nguyên ngôn ngữ trên ảnh).
-- "legend": danh sách hoặc dict mọi mục chú giải (giữ nguyên chữ trên ảnh).
-- "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
-- "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
-- "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
-- "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Chỉ ghi "right_y_axis_tickers" khi thật sự có trục tung phải.
-- "annotation_type": "annotated" hoặc "unannotated". Chỉ xét GIÁ TRỊ DỮ LIỆU của từng phần tử (cột, điểm, miếng, múi, ô...).
-  - "annotated": phần lớn hoặc tất cả phần tử dữ liệu có giá trị số của chính nó in ngay trên hoặc cạnh phần tử đó (nhãn trên cột, trên miếng, trên ô, trên điểm...).
-  - "unannotated": các phần tử dữ liệu không có giá trị số riêng; muốn biết giá trị phải đọc ước lượng theo trục, lưới, độ lớn hình học hoặc màu.
-  - KHÔNG tính các số sau (đây không phải giá trị dữ liệu của phần tử):
-    - số trên trục hoặc đường lưới;
-    - số trong chú giải hoặc thang màu;
-    - số trong tiêu đề, chú thích, nguồn;
-    - số tổng đặt riêng;
-    - số là tên của hạng mục (ví dụ năm, nhóm tuổi).
-- "visual_description": tóm tắt ngắn gọn cấu trúc trực quan của biểu đồ.
-
-Quy tắc định dạng đầu ra:
-- Chỉ xuất MỘT đối tượng JSON hợp lệ, không bọc trong ```, không thêm chữ nào trước hoặc sau.
-- Mỗi mốc trục là MỘT chuỗi trong ngoặc kép: ["0%", "20%"], KHÔNG viết [0%, 20%]. Chép đúng như in trên ảnh.
-- Nhiều nhãn GIỐNG NHAU liền nhau thì chỉ ghi MỘT lần. Không có thông tin thì để "" hoặc [].
-- Ghi các khóa theo đúng thứ tự trên."""
-
-
 # 00b: kiểm tra riêng P1 (metadata) và P2 (phân loại câu hỏi) của orchestrator
 # ----------------------------------------------------------------------------------------------
 NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
@@ -763,15 +909,7 @@ NOTEBOOKS["00b_test_orchestrator.ipynb"] = [
         RETEST_WRONG = None
     '''.replace("@@PROMPT@@", METADATA_PROMPT_QWEN35_VI.replace("\n", "\n        "))),
     SETUP_MD, SETUP_CODE, PIP_CODE,
-    code('''
-        # Qwen3.5 cần transformers mới nhất (AutoModelForMultimodalLM) + bitsandbytes cho 4/8-bit; chạy TRƯỚC khi import transformers
-        !pip install -q -U transformers accelerate bitsandbytes 2>&1 | tail -n 3
-        import transformers
-        if not hasattr(transformers, "AutoModelForMultimodalLM"):   # bản PyPI chưa có thì cài từ nhánh main
-            !pip install -q "transformers @ git+https://github.com/huggingface/transformers.git@main" 2>&1 | tail -n 3
-            raise SystemExit("Đã cài transformers từ nhánh main: KHỞI ĐỘNG LẠI kernel rồi chạy lại từ ô đầu.")
-        print("transformers", transformers.__version__, "| AutoModelForMultimodalLM:", hasattr(transformers, "AutoModelForMultimodalLM"))
-    '''), ENV_CODE, DATA_MD, DATA_CODE,
+    QWEN35_PIP_CODE, ENV_CODE, DATA_MD, DATA_CODE,
     md('''
         ## 3. Nạp MLLM và dựng orchestrator
         Dùng `agent.orchestrator_model` trong `configs/default.yaml` (hoặc `MODEL`). `lang` lấy theo từng mẫu khi `LANG="auto"`.

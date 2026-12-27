@@ -537,7 +537,8 @@ def configure_vision_models(**kwargs: Any) -> VisionModelsRegistry:
 def configure_from_config(cfg: dict[str, Any], lang: str = "en") -> VisionModelsRegistry:
     """Tạo registry từ cấu hình dự án (`cfg["tools"]`, `cfg["paths"]`).
 
-    Ngôn ngữ OCR tự thêm tiếng Việt khi `lang == "vi"`.
+    Ngôn ngữ OCR tự thêm tiếng Việt khi `lang == "vi"`. Gọi lại với cùng tham số thì trả registry đang có
+    (giữ mô hình đã nạp và cache OCR/SAM).
 
     Args:
         cfg: Cấu hình đã nạp bởi `load_project_config`.
@@ -551,7 +552,7 @@ def configure_from_config(cfg: dict[str, Any], lang: str = "en") -> VisionModels
     tools = cfg.get("tools", {})
     model_type = tools.get("sam_model_type", "vit_h")
     ckpt = cfg.get("paths", {}).get("sam_checkpoint") or f"weights/{Path(SAM_CHECKPOINT_URLS[model_type]).name}"
-    return configure_vision_models(
+    kwargs = dict(
         device=tools.get("device", "cuda:0"),
         sam_checkpoint=resolve_path(ckpt),
         sam_model_type=model_type,
@@ -566,6 +567,14 @@ def configure_from_config(cfg: dict[str, Any], lang: str = "en") -> VisionModels
         tesseract_psm=int(tools.get("tesseract_psm", 11)),
         cache_size=int(tools.get("cache_size", 64)),
     )
+    # Cùng tham số với registry đang có: giữ nguyên (không nạp lại SAM/EasyOCR, không mất cache OCR/SAM giữa các lần
+    # gọi run_experiment trong cùng notebook, vd lượt demo rồi lượt chạy chính)
+    global _GLOBAL_REGISTRY
+    if _GLOBAL_REGISTRY is not None and getattr(_GLOBAL_REGISTRY, "_config_kwargs", None) == kwargs:
+        return _GLOBAL_REGISTRY
+    reg = configure_vision_models(**kwargs)
+    reg._config_kwargs = kwargs
+    return reg
 
 
 def get_vision_registry() -> VisionModelsRegistry:

@@ -10,6 +10,8 @@ Thư mục kết quả `<out_root>/<experiment>__<model>/`:
     eval.json            độ đo + phân rã + thống kê quỹ đạo
     summary.md           tóm tắt dạng bảng
     report.html          báo cáo HTML xem từng mẫu (ảnh, bước, tool)
+    run.log              (khi `log_detail`) log chi tiết từng ảnh / câu hỏi / bước ReAct / lời gọi tool
+    cache_stats.json     (ChartAgent) thống kê cache metadata theo ảnh, cache tool, cache OCR/SAM
 
 Hỗ trợ chạy tiếp (`resume`): bỏ qua sample_id đã có trong predictions.jsonl; giới hạn thời gian
 (`runtime.max_runtime_hours`) để không vượt phiên Kaggle 12h.
@@ -18,6 +20,8 @@ Usage (trong notebook trên GPU Kaggle):
     from src.experiments.runner import run_experiment
     out_dir = run_experiment("E6_chartagent", manifest="/kaggle/working/manifests/chartx_per10.json",
                              out_root="/kaggle/working/results", limit=None, demo_samples=1)
+    # log đầy đủ mọi mẫu (in ra màn hình + <out_dir>/run.log)
+    out_dir = run_experiment("E6_chartagent", manifest=..., log_detail="full")
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from typing import Any
 
 from PIL import Image
 
+from src.agent.trace import log_line, set_log_file
 from src.config import load_project_config, resolve_path
 from src.data.chartqa_vn import ChartQASample
 from src.data.sampling import load_manifest
@@ -154,12 +159,17 @@ def prompts_used(exp: dict[str, Any], cfg: dict[str, Any], lang: str) -> dict[st
         Dict tên prompt -> nội dung.
     """
     p = get_prompts(lang)
+    agent = cfg.get("agent", {})
+    if agent.get("metadata_prompt") or agent.get("question_prompt"):  # prompt ghi đè (vd prompt P1 của notebook 00b)
+        from dataclasses import replace
+
+        p = replace(p, metadata_extraction=agent.get("metadata_prompt") or p.metadata_extraction,
+                    question_type=agent.get("question_prompt") or p.question_type)
     system = exp.get("system")
     if system == "baseline":
         return {"baseline_prompt": p.baseline(exp.get("style", "zeroshot"))}
     if system == "react":
         return {"react_prompt_template": build_react_prompt("{query}", exp.get("toolset", "none"), lang)}
-    agent = cfg.get("agent", {})
     if agent.get("two_step_metadata") and not agent.get("split_classification"):
         metadata_prompts = {"metadata_read_prompt": p.metadata_read, "metadata_type_prompt": p.metadata_type(None)}
     else:
@@ -209,6 +219,8 @@ def run_experiment(
     cfg: dict[str, Any] | None = None,
     run_name: str | None = None,
     write_report: bool = True,
+    log_detail: str | None = None,
+    log_file: str | Path | None = None,
 ) -> Path:
     """Chạy thí nghiệm và ghi kết quả.
 
@@ -225,6 +237,9 @@ def run_experiment(
         cfg: Cấu hình đã nạp (None = load_project_config()).
         run_name: Tên thư mục kết quả (None = "<experiment>__<model>").
         write_report: Ghi report.html.
+        log_detail: None = như cũ (chỉ `demo_samples` mẫu đầu in rút gọn); "short" | "full" = in MỌI mẫu ở mức đó,
+            kèm đầu mỗi ảnh / mỗi câu hỏi và dòng kết quả từng câu.
+        log_file: File ghi thêm log (None + có `log_detail` = `<out_dir>/run.log`).
 
     Returns:
         Thư mục kết quả.
@@ -247,7 +262,11 @@ def run_experiment(
         pred_path.unlink()
 
     if exp.get("system") == "chartagent":
+        from src.tools.tracing import configure_tool_cache
+
         configure_from_config(ecfg, lang=lang)
+        agent_cfg = ecfg.get("agent", {})
+        configure_tool_cache(bool(agent_cfg.get("tool_cache")), int(agent_cfg.get("tool_cache_images", 4)))
     mllm = get_mllm(model_key, ecfg)
     system = build_system(exp, ecfg, mllm, lang=lang)
 
@@ -275,52 +294,128 @@ def run_experiment(
     tol = float(ecfg.get("evaluation", {}).get("relative_tolerance", 0.05))
     t_start = time.time()
     todo = [s for s in samples if s.sample_id not in done]
-    print(f"[{experiment}] model={model_key} lang={lang} samples={len(samples)} done={len(done)} todo={len(todo)} -> {out_dir}")
+    if log_detail:
+        set_log_file(log_file or out_dir / "run.log")
+    say = log_line if log_detail else print
+    say(f"[{experiment}] model={model_key} lang={lang} samples={len(samples)} done={len(done)} todo={len(todo)} -> {out_dir}")
+    # Đánh số ảnh để log theo ảnh (các câu cùng ảnh nên nằm liền nhau để cache tool trong RAM trúng)
+    img_order: dict[str, int] = {}
+    img_total: dict[str, int] = {}
+    for s in todo:
+        img_order.setdefault(s.image_path, len(img_order) + 1)
+        img_total[s.image_path] = img_total.get(s.image_path, 0) + 1
+    img_seen: dict[str, int] = {}
+    prev_image: str | None = None
     n_correct = n_run = 0
-    for i, s in enumerate(todo):
-        if time.time() - t_start > budget_sec:
-            print(f"[{experiment}] Hết thời gian cho phép ({budget_sec / 3600:.1f}h); chạy lại với resume=True để tiếp tục.")
-            break
-        echo = i < demo_samples
-        info = {"label": s.label, "image_path": s.image_path, "source": s.source, "chart_type_gt": s.chart_type,
-                "is_annotated": s.is_annotated, "lang": s.lang}
-        watch = _StallWatch(s.sample_id, stall_sec)
-        try:
-            img = open_image(s.image_path)
-            out = system.run(img, s.query, sample_id=s.sample_id, artifacts_dir=artifacts_dir, echo=echo, sample_info=info)
-        except Exception as exc:  # noqa: BLE001 - lỗi đọc ảnh / hệ thống: ghi lại và đi tiếp
-            from src.agent.types import SystemOutput
+    try:
+        for i, s in enumerate(todo):
+            if time.time() - t_start > budget_sec:
+                say(f"[{experiment}] Hết thời gian cho phép ({budget_sec / 3600:.1f}h); chạy lại với resume=True để tiếp tục.")
+                break
+            img_seen[s.image_path] = img_seen.get(s.image_path, 0) + 1
+            if log_detail:
+                if s.image_path != prev_image:
+                    say(f"\n{'#' * 100}\n### Ảnh {img_order[s.image_path]}/{len(img_order)}: {Path(s.image_path).name} "
+                        f"— {img_total[s.image_path]} câu hỏi trong lô | loại gốc={s.chart_type or s.source} "
+                        f"| annotated={s.is_annotated}\n### {s.image_path}\n{'#' * 100}")
+                say(f"\n{'=' * 100}\n[{i + 1}/{len(todo)}] {s.sample_id} (câu {img_seen[s.image_path]}/"
+                    f"{img_total[s.image_path]} của ảnh)\n  câu hỏi: {s.query}\n  đáp án : {s.label!r}\n{'=' * 100}")
+            prev_image = s.image_path
+            n_correct, n_run = _run_one(system, s, i, len(todo), demo_samples, log_detail, artifacts_dir, traces_dir,
+                                        pred_path, tol, stall_sec, experiment, model_key, n_correct, n_run, say)
+    finally:
+        if log_detail:
+            if exp.get("system") == "chartagent":
+                from src.tools.tracing import tool_cache_stats
 
-            out = SystemOutput(answer="", route="error", termination="error", error=f"{type(exc).__name__}: {exc}"[:800])
-        finally:
-            watch.stop()
-        ok, atype = is_answer_correct(out.answer, s.label, tol, lang=s.lang, intent=question_intent(s.sample_id))
-        rec = {
-            **{k: v for k, v in s.to_dict().items() if k != "extra"},
-            **out.to_record(),
-            "correct": ok,
-            "answer_type": atype,
-            "experiment": experiment,
-            "model_key": model_key,
-        }
-        if out.trace is not None:
-            out.trace["evaluation"] = {"label": s.label, "prediction": out.answer, "correct": ok, "answer_type": atype}
-            path = traces_dir / f"{_safe(s.sample_id)}.json"
-            path.write_text(json.dumps(out.trace, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
-        with pred_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
-        n_run += 1
-        n_correct += int(ok)
-        if echo or (i + 1) % 10 == 0 or i == len(todo) - 1:
-            print(f"[{experiment}] {i + 1}/{len(todo)} {s.sample_id}: pred={out.answer!r} label={s.label!r} "
-                  f"{'OK' if ok else 'WRONG'} route={out.route} ({out.latency_sec}s) | running acc {100 * n_correct / max(1, n_run):.1f}%",
-                  flush=True)
+                tc = tool_cache_stats()
+                say(f"\n[{experiment}] cache metadata: {json.dumps(getattr(system, 'cache_stats', {}), ensure_ascii=False)}\n"
+                    f"[{experiment}] cache tool: hits={tc.get('hits', 0)} misses={tc.get('misses', 0)} "
+                    f"tiết kiệm ~{tc.get('saved_sec', 0)}s (enabled={tc.get('enabled')})")
+            set_log_file(None)
 
     finalize_run(out_dir, ecfg, write_report=write_report)
     if exp.get("system") == "chartagent":
+        from src.tools.tracing import tool_cache_stats
+
         stats = dict(getattr(get_vision_registry(), "stats", {}) or {})
         (out_dir / "vision_stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        cache_stats = {"metadata_cache": getattr(system, "cache_stats", {"enabled": False}),
+                       "tool_cache": tool_cache_stats(), "vision_registry": stats}
+        (out_dir / "cache_stats.json").write_text(json.dumps(cache_stats, ensure_ascii=False, indent=1, default=str),
+                                                  encoding="utf-8")
     return out_dir
+
+
+def _run_one(
+    system: Any, s: ChartQASample, i: int, n_todo: int, demo_samples: int, log_detail: str | None,
+    artifacts_dir: Path, traces_dir: Path, pred_path: Path, tol: float, stall_sec: float, experiment: str,
+    model_key: str, n_correct: int, n_run: int, say: Any,
+) -> tuple[int, int]:
+    """Chạy một mẫu, chấm điểm, ghi trace + dòng predictions.jsonl và in kết quả.
+
+    Args:
+        system: Hệ thống trả lời.
+        s: Mẫu.
+        i: Chỉ số trong danh sách cần chạy.
+        n_todo: Tổng số mẫu cần chạy.
+        demo_samples: Số mẫu đầu in rút gọn (khi không có `log_detail`).
+        log_detail: None | "short" | "full".
+        artifacts_dir: Thư mục ảnh trung gian.
+        traces_dir: Thư mục trace.
+        pred_path: File predictions.jsonl.
+        tol: Sai số tương đối khi chấm.
+        stall_sec: Ngưỡng cảnh báo mẫu chạy quá lâu.
+        experiment: Tên thí nghiệm.
+        model_key: Khóa model.
+        n_correct: Số câu đúng đến trước mẫu này.
+        n_run: Số câu đã chạy đến trước mẫu này.
+        say: Hàm in (print hoặc log_line).
+
+    Returns:
+        (n_correct, n_run) sau mẫu này.
+    """
+    echo: bool | str = log_detail or (i < demo_samples)
+    info = {"label": s.label, "image_path": s.image_path, "source": s.source, "chart_type_gt": s.chart_type,
+            "is_annotated": s.is_annotated, "lang": s.lang}
+    watch = _StallWatch(s.sample_id, stall_sec)
+    try:
+        img = open_image(s.image_path)
+        out = system.run(img, s.query, sample_id=s.sample_id, artifacts_dir=artifacts_dir, echo=echo, sample_info=info)
+    except Exception as exc:  # noqa: BLE001 - lỗi đọc ảnh / hệ thống: ghi lại và đi tiếp
+        from src.agent.types import SystemOutput
+
+        out = SystemOutput(answer="", route="error", termination="error", error=f"{type(exc).__name__}: {exc}"[:800])
+    finally:
+        watch.stop()
+    ok, atype = is_answer_correct(out.answer, s.label, tol, lang=s.lang, intent=question_intent(s.sample_id))
+    rec = {
+        **{k: v for k, v in s.to_dict().items() if k != "extra"},
+        **out.to_record(),
+        "correct": ok,
+        "answer_type": atype,
+        "experiment": experiment,
+        "model_key": model_key,
+    }
+    if out.trace is not None:
+        out.trace["evaluation"] = {"label": s.label, "prediction": out.answer, "correct": ok, "answer_type": atype}
+        path = traces_dir / f"{_safe(s.sample_id)}.json"
+        path.write_text(json.dumps(out.trace, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    with pred_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+    n_run += 1
+    n_correct += int(ok)
+    if echo or (i + 1) % 10 == 0 or i == n_todo - 1:
+        extra = ""
+        if log_detail:
+            meta_stage = next((st for st in (out.trace or {}).get("stages", []) if st.get("name") == "metadata"), {})
+            cache = {True: " | metadata: cache HIT", False: " | metadata: cache MISS"}.get(meta_stage.get("cache_hit"), "")
+            extra = (f" | {out.mllm_calls} lượt gọi MLLM, {out.steps} bước, {out.tool_calls} tool"
+                     f" | termination={out.termination}{cache}" + (f" | lỗi: {out.error}" if out.error else ""))
+        say(f"[{experiment}] {i + 1}/{n_todo} {s.sample_id}: pred={out.answer!r} label={s.label!r} "
+            f"{'OK' if ok else 'WRONG'} route={out.route} ({out.latency_sec}s) | running acc "
+            f"{100 * n_correct / max(1, n_run):.1f}%{extra}")
+    return n_correct, n_run
 
 
 def _safe(sample_id: str) -> str:

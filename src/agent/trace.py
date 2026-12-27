@@ -15,9 +15,15 @@ Cấu trúc JSON chính:
       "final":       {"answer", "route", "termination", "fallback_reason", "steps", "latency_sec"}
     }
 
+Mức in tiến trình (`echo`): False = im lặng; True / "short" = mỗi sự kiện một dòng rút gọn (demo); "full" = in đầy đủ
+phản hồi MLLM, JSON metadata (ghi rõ cache hit/miss), mọi bước ReAct, mọi lời gọi tool (cả lời gọi lồng, tham số, kết
+quả, lỗi, thời gian, có lấy từ cache không), stdout, observation và ảnh. `set_log_file(path)` ghi thêm mọi dòng in ra
+vào file (output notebook Kaggle dài sẽ bị cắt, file thì không).
+
 Usage:
-    from src.agent.trace import TraceRecorder
-    rec = TraceRecorder("chartx_bar_87", artifacts_dir="outputs/run/artifacts", echo=True)
+    from src.agent.trace import TraceRecorder, set_log_file
+    set_log_file("outputs/run/run.log")          # tùy chọn
+    rec = TraceRecorder("chartx_bar_87", artifacts_dir="outputs/run/artifacts", echo="full")
     rec.stage("metadata", metadata={"chart_type": "bar chart"})
     rec.finalize(answer="4.2", route="agent_loop", termination="answer")
     rec.save("outputs/run/traces")
@@ -49,8 +55,27 @@ def safe_name(text: str, max_len: int = 120) -> str:
     return _SAFE_RE.sub("_", str(text))[:max_len].strip("_") or "sample"
 
 
+_LOG_FILE: Path | None = None
+
+
+def set_log_file(path: str | Path | None) -> Path | None:
+    """Ghi thêm mọi dòng tiến trình (`_say` / `log_line`) vào file (None = tắt).
+
+    Args:
+        path: File log (ghi nối).
+
+    Returns:
+        Đường dẫn file đang dùng.
+    """
+    global _LOG_FILE
+    _LOG_FILE = Path(path) if path else None
+    if _LOG_FILE is not None:
+        _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    return _LOG_FILE
+
+
 def _say(text: str) -> None:
-    """In ra màn hình, không bao giờ ném lỗi mã hóa (console Windows không phải UTF-8).
+    """In ra màn hình (và file log nếu đã đặt), không bao giờ ném lỗi mã hóa (console Windows không phải UTF-8).
 
     Args:
         text: Chuỗi cần in.
@@ -62,20 +87,47 @@ def _say(text: str) -> None:
 
         enc = sys.stdout.encoding or "ascii"
         print(text.encode(enc, errors="replace").decode(enc, errors="replace"), flush=True)
+    if _LOG_FILE is not None:
+        try:
+            with _LOG_FILE.open("a", encoding="utf-8") as f:
+                f.write(text + "\n")
+        except OSError:
+            pass
 
 
-def _short(text: str | None, n: int = 300) -> str:
+log_line = _say
+
+
+def _short(text: str | None, n: int | None = 300) -> str:
     """Rút gọn chuỗi để in ra màn hình.
 
     Args:
         text: Chuỗi.
-        n: Số ký tự tối đa.
+        n: Số ký tự tối đa (None = không cắt).
 
     Returns:
         Chuỗi đã rút gọn (một dòng).
     """
     text = (text or "").replace("\n", " | ")
-    return text if len(text) <= n else text[: n - 3] + "..."
+    return text if n is None or len(text) <= n else text[: n - 3] + "..."
+
+
+def _block(text: str | None, indent: str = "      ") -> str:
+    """Giữ nguyên xuống dòng, thụt lề mọi dòng (dùng ở mức echo "full").
+
+    Args:
+        text: Chuỗi.
+        indent: Tiền tố mỗi dòng.
+
+    Returns:
+        Chuỗi nhiều dòng.
+    """
+    return "\n".join(indent + ln for ln in str(text or "").splitlines()) or indent + "(rỗng)"
+
+
+def _json(value: Any, indent: int | None = None) -> str:
+    """JSON tiếng Việt không escape, không lỗi với đối tượng lạ."""
+    return json.dumps(value, ensure_ascii=False, default=str, indent=indent)
 
 
 class TraceRecorder:
@@ -92,7 +144,7 @@ class TraceRecorder:
         sample_id: str,
         artifacts_dir: str | Path | None = None,
         save_images: bool = True,
-        echo: bool = False,
+        echo: bool | str = False,
         image_max_side: int = 1024,
         system: str = "",
         **fields: Any,
@@ -103,13 +155,15 @@ class TraceRecorder:
             sample_id: Mã mẫu.
             artifacts_dir: Thư mục gốc chứa ảnh (ảnh của mẫu nằm ở `<artifacts_dir>/<sample_id>/`).
             save_images: Có lưu ảnh trung gian không.
-            echo: In tiến trình khi chạy.
+            echo: In tiến trình khi chạy: False | True / "short" (rút gọn) | "full" (đầy đủ).
             image_max_side: Cạnh dài tối đa khi lưu ảnh (giảm dung lượng).
             system: Tên hệ thống/thí nghiệm (vd "chartagent").
             **fields: Thông tin mẫu bổ sung (query, label, image_path, chart_type_gt...).
         """
         self.sample_id = sample_id
-        self.echo = echo
+        self.echo = bool(echo)
+        self.full = echo == "full"
+        self.metadata_cache_on = False  # ChartAgent bật khi có cache metadata (để log ghi "CACHE MISS")
         self.image_max_side = image_max_side
         self.artifacts_root = Path(artifacts_dir) if artifacts_dir else None
         self.save_images = save_images and self.artifacts_root is not None
@@ -170,9 +224,43 @@ class TraceRecorder:
         """
         rec = {"name": name, "t": round(time.perf_counter() - self._t0, 3), **payload}
         self.data["stages"].append(rec)
-        if self.echo:
+        if self.full:
+            self._echo_stage_full(name, payload)
+        elif self.echo:
             body = ", ".join(f"{k}={_short(json.dumps(v, ensure_ascii=False, default=str), 160)}" for k, v in payload.items())
             _say(f"[{self.sample_id}] >> {name}: {body}")
+
+    def _echo_stage_full(self, name: str, payload: dict[str, Any]) -> None:
+        """In đầy đủ một giai đoạn (mức echo "full").
+
+        Args:
+            name: Tên giai đoạn.
+            payload: Dữ liệu giai đoạn.
+        """
+        head = f"[{self.sample_id}] >> {name}"
+        if name in ("metadata", "metadata_repair"):
+            if payload.get("cache_hit"):
+                head += (f"  [CACHE HIT: dùng lại kết quả của {payload.get('cached_from')}, "
+                         f"không gọi MLLM, tiết kiệm ~{payload.get('cached_latency_sec')}s]")
+            elif "cache_hit" in payload or self.metadata_cache_on:
+                head += "  [CACHE MISS: trích mới]"
+            _say(head)
+            skip = {"metadata", "merged", "cached_calls", "cache_hit", "cached_from", "cached_latency_sec", "after", "before"}
+            for k, v in payload.items():
+                if k not in skip:
+                    _say(f"    {k}: {_json(v)}")
+            if payload.get("cache_hit"):
+                for c in payload.get("cached_calls") or []:
+                    _say(f"    (lượt gọi gốc) [{c.get('purpose')}] {c.get('latency_sec')}s -> phản hồi:\n"
+                         + _block(c.get("response")))
+            if "before" in payload or "after" in payload:
+                _say(f"    trước: {_json(payload.get('before'))}\n    sau  : {_json(payload.get('after'))}")
+            if payload.get("metadata") is not None:
+                _say("    METADATA:\n" + _block(_json(payload["metadata"], indent=1)))
+            return
+        _say(head + ":")
+        for k, v in payload.items():
+            _say(f"    {k}: {_json(v)}")
 
     def add_message(self, role: str, text: str, images: list[Image.Image] | None = None, tag: str = "msg") -> list[str]:
         """Ghi một tin nhắn được đưa vào hội thoại với MLLM.
@@ -210,7 +298,11 @@ class TraceRecorder:
         if prompt is not None:
             rec["prompt"] = prompt
         self.data["mllm_calls"].append(rec)
-        if self.echo:
+        if self.full:
+            lat = (info or {}).get("latency_sec")
+            usage = _json((info or {}).get("usage") or {})
+            _say(f"[{self.sample_id}] [LLM] [{purpose}] {lat}s, {n_images} ảnh, usage={usage}\n" + _block(response))
+        elif self.echo:
             lat = (info or {}).get("latency_sec")
             _say(f"[{self.sample_id}] [LLM] [{purpose}] ({lat}s): {_short(response, 400)}")
 
@@ -221,7 +313,9 @@ class TraceRecorder:
             step: Dict mô tả bước (step, raw_reply, thought, code, stdout, error, tool_calls, images, event).
         """
         self.data["steps"].append(step)
-        if self.echo:
+        if self.full:
+            self._echo_step_full(step)
+        elif self.echo:
             _say(f"[{self.sample_id}] -- step {step.get('step')} [{step.get('event')}]")
             if step.get("thought"):
                 _say(f"    THOUGHT: {_short(step['thought'], 400)}")
@@ -237,6 +331,45 @@ class TraceRecorder:
                 _say(f"    ERROR: {_short(step['error'], 400)}")
             if step.get("images"):
                 _say(f"    [img] {len(step['images'])} image(s): {step['images']}")
+
+    def _echo_step_full(self, step: dict[str, Any]) -> None:
+        """In đầy đủ một bước ReAct (mức echo "full").
+
+        Args:
+            step: Bản ghi bước.
+        """
+        _say(f"[{self.sample_id}] -- step {step.get('step')} [{step.get('event')}]"
+             + (" (phản hồi bị cắt sau ACTION đầu)" if step.get("truncated") else ""))
+        if step.get("thought"):
+            _say("    THOUGHT:\n" + _block(step["thought"]))
+        if step.get("code"):
+            _say("    CODE:\n" + _block(step["code"]))
+        if step.get("fallback_reason"):
+            _say(f"    FALLBACK: {step['fallback_reason']}")
+        if step.get("answer") is not None:
+            _say(f"    ANSWER: {step['answer']!r}")
+        calls = step.get("tool_calls", [])
+        if calls:
+            n_hit = sum(1 for c in calls if c.get("cache_hit"))
+            _say(f"    TOOL CALLS ({len(calls)} lời gọi, {n_hit} lấy từ cache):")
+        for call in calls:
+            pad = "      " + "  " * (int(call.get("depth", 1)) - 1)
+            tag = " [cache]" if call.get("cache_hit") else ""
+            status = f"LỖI {call.get('error')}" if call.get("error") else str(call.get("result"))
+            _say(f"{pad}{call['name']}({_json(call.get('args', {}))}) [{call.get('duration_sec')}s]{tag}\n"
+                 f"{pad}  -> {status}")
+            for cap in call.get("visual_captions") or []:
+                _say(f"{pad}  [ảnh kiểm chứng] {cap}")
+        if step.get("stdout"):
+            _say("    STDOUT:\n" + _block(step["stdout"]))
+        if step.get("error"):
+            _say("    ERROR:\n" + _block(step["error"]))
+        if step.get("images"):
+            _say(f"    [img] đã lưu {len(step['images'])} ảnh, gửi model {step.get('n_images_sent', 0)}: {step['images']}")
+        if step.get("exec_duration_sec") is not None:
+            _say(f"    thời gian thực thi code: {step['exec_duration_sec']}s")
+        if step.get("observation"):
+            _say("    OBSERVATION gửi model:\n" + _block(step["observation"]))
 
     def finalize(self, answer: str, route: str, termination: str, **extra: Any) -> dict[str, Any]:
         """Ghi kết quả cuối.
