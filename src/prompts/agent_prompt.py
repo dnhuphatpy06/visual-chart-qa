@@ -192,12 +192,12 @@ OBS_TRUNCATED_NOTE_VI = (
     "không viết chú thích dài."
 )
 OBS_REPEATED_EN = (
-    "Note: you just ran exactly the same code as the previous step. Tools are deterministic, so running it again changes "
+    "Note: you just ran exactly the same code as an earlier step. Tools are deterministic, so running it again changes "
     "nothing. If you are using pixel coordinates as values, call axis_localizer and interpolate_pixel_to_value; otherwise "
     "write different code or give the final ANSWER now."
 )
 OBS_REPEATED_VI = (
-    "Lưu ý: bạn vừa chạy lại đúng code của bước trước. Tool cho kết quả cố định nên chạy lại không thay đổi gì. Nếu đang "
+    "Lưu ý: bạn vừa chạy lại đúng code của một bước trước đó. Tool cho kết quả cố định nên chạy lại không thay đổi gì. Nếu đang "
     "lấy tọa độ pixel làm giá trị, hãy gọi axis_localizer và interpolate_pixel_to_value; nếu không, hãy viết code khác "
     "hoặc đưa ra ANSWER ngay."
 )

@@ -842,7 +842,7 @@ def test_repeated_code_note_and_reading_rules_follow_language() -> None:
     """Lặp code: quan sát có lời nhắc đúng ngôn ngữ; system prompt có quy tắc chung, công thức dải chồng chỉ ở biểu đồ miền."""
     from src.prompts.chart_types import render_chart_type_guide
 
-    for lang, note, rule in (("vi", "bạn vừa chạy lại đúng code", "Đọc kết quả tool"),
+    for lang, note, rule in (("vi", "bạn vừa chạy lại đúng code của một bước trước đó", "Đọc kết quả tool"),
                              ("en", "you just ran exactly the same code", "Reading tool outputs")):
         mllm = ScriptedMLLM(META_AND_TYPE + [SAME_CODE] * 2 + ["ANSWER: 3\nTERMINATE"])
         out = ChartAgent(mllm, config=ChartAgentConfig(lang=lang)).run(IMG, "What % is A?", sample_id="r")
@@ -853,3 +853,27 @@ def test_repeated_code_note_and_reading_rules_follow_language() -> None:
         mark = "dải cao nhất" if lang == "vi" else "highest band"
         assert mark in render_chart_type_guide("area", lang)
         assert all(mark not in render_chart_type_guide(kind, lang) for kind in ("pie", "line", "bar_stacked"))
+
+
+def _code(body: str) -> str:
+    """Một lượt ACTION chỉ có khối code."""
+    return f"THOUGHT: x\nACTION:\n```python\n{body}\n```"
+
+
+def test_code_cycle_is_detected() -> None:
+    """Vòng A-B-C-A-B không có hai bước liền nhau giống nhau nhưng vẫn phải dừng."""
+    a, b, c = (_code(f'print(arithmetic({n}, 2, "add"))') for n in (1, 2, 3))
+    mllm = ScriptedMLLM(META_AND_TYPE + [a, b, c, a, b, "ANSWER: 3\nTERMINATE"])
+    out = _run(mllm, max_steps=10)
+    assert out.answer == "3" and out.termination == "forced_answer" and len(out.trace["steps"]) == 5
+    assert "earlier step" in out.trace["steps"][3]["observation"]
+
+
+def test_rerun_after_fixing_error_is_not_a_repeat() -> None:
+    """Code từng lỗi được chạy lại sau khi đã định nghĩa biến còn thiếu."""
+    use, define = _code("print(arithmetic(value, 2, 'add'))"), _code("value = 1\nprint(value)")
+    mllm = ScriptedMLLM(META_AND_TYPE + [use, define, use, "ANSWER: 3\nTERMINATE"])
+    out = _run(mllm, max_steps=10)
+    steps = out.trace["steps"]
+    assert out.answer == "3" and steps[2]["stdout"].strip() == "3.0"
+    assert "earlier step" not in steps[2]["observation"]

@@ -35,7 +35,7 @@ class PromptSet:
         obs_no_code: Quan sát khi phản hồi không có khối code.
         obs_truncated: Quan sát khi phản hồi bị cắt ở giới hạn token nên không chạy được gì.
         obs_truncated_note: Ghi thêm khi chỉ chạy được phần đầu của khối code bị cắt.
-        obs_repeated: Ghi thêm khi model chạy lại đúng code của bước trước.
+        obs_repeated: Ghi thêm khi model chạy lại code đã chạy ở một bước trước đó.
         force_answer: Yêu cầu chốt đáp án khi hết số bước hoặc không còn tiến triển.
         react_force_answer: Như trên cho ReAct (ablation).
         react_obs_no_action: Quan sát ReAct khi không có Action.

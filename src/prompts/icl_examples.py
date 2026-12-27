@@ -347,7 +347,7 @@ ICL_GUIDELINES_EN = """GUIDELINES (self-verification, recovery and fallback):
 - After every tool call that shows an image, LOOK at it: is the highlighted bar/segment/point the one the question asks about (right color, right category, right axis)? If not, change parameters (e.g. another ticker_label spelling, rgb from a different legend label, bar_orientation, axis='right_y', segmentation_model='color' instead of 'SAM') or switch to an alternative tool.
 - If annotate_legend finds no legend, read the series color directly from the chart with get_marker_rgb(chart_image, {}, text_of_interest=...) or pick it from segment_and_mark masks ('rgb' field).
 - If axis_localizer fails, pass axis_tickers from the metadata or increase axis_threshold (e.g. 0.3).
-- Check that values are plausible (within the axis range, a share between 0 and 100, the sign makes sense). A tool result that contradicts what you clearly see in the image is wrong.
+- Check that values are plausible (within the axis range, a share between 0 and 100, the sign makes sense). Doubt a tool only when its verification image highlights the WRONG element (wrong color, category or axis) or the result is implausible. When the tool picked the right element, a value converted through the axis is more accurate than your visual estimate: do not discard it just because it differs from what you see, give the ANSWER.
 - If the chart already prints the needed numbers, you may read them directly without tools.
 - If, after several attempts, tool results stay unreliable (empty edge points, no bar found, implausible values), output a line FALLBACK: <short reason>.
 - Give the final answer as a single number or short phrase (no units unless asked): ANSWER: <answer> then TERMINATE."""
@@ -356,7 +356,7 @@ ICL_GUIDELINES_VI = """HƯỚNG DẪN (tự kiểm chứng, phục hồi và fal
 - Sau mỗi lần tool hiển thị ảnh, hãy QUAN SÁT: thanh/đoạn/điểm được tô có đúng đối tượng câu hỏi hỏi (đúng màu, đúng hạng mục, đúng trục) không? Nếu sai, đổi tham số (vd cách viết ticker_label khác, lấy rgb từ nhãn chú giải khác, bar_orientation, axis='right_y', segmentation_model='color' thay cho 'SAM') hoặc đổi sang tool khác.
 - Nếu annotate_legend không thấy chú giải, lấy màu trực tiếp từ biểu đồ bằng get_marker_rgb(chart_image, {}, text_of_interest=...) hoặc từ trường 'rgb' của mask trong segment_and_mark.
 - Nếu axis_localizer lỗi, truyền axis_tickers từ metadata hoặc tăng axis_threshold (vd 0.3).
-- Kiểm tra tính hợp lý (nằm trong khoảng trục, tỉ lệ từ 0 đến 100, dấu hợp lý). Kết quả tool mâu thuẫn với điều thấy rõ trên ảnh là kết quả sai.
+- Kiểm tra tính hợp lý (nằm trong khoảng trục, tỉ lệ từ 0 đến 100, dấu hợp lý). Chỉ nghi ngờ tool khi ảnh kiểm chứng tô SAI đối tượng (sai màu, sai hạng mục, sai trục) hoặc kết quả vô lý. Khi tool đã chọn đúng đối tượng, số quy đổi qua trục chính xác hơn ước lượng bằng mắt: không bỏ số đó chỉ vì lệch so với cảm nhận trên ảnh, hãy đưa ra ANSWER.
 - Nếu biểu đồ đã in sẵn con số cần tìm, có thể đọc trực tiếp không cần tool.
 - Nếu sau vài lần thử kết quả tool vẫn không đáng tin (không có điểm biên, không thấy cột, giá trị vô lý), xuất dòng FALLBACK: <lý do ngắn>.
 - Trả lời cuối bằng một con số hoặc cụm từ ngắn (không kèm đơn vị trừ khi được hỏi): ANSWER: <đáp án> rồi TERMINATE."""

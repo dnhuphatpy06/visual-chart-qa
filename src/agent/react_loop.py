@@ -54,7 +54,7 @@ class ReActProtocol:
         require_terminate: Đáp án chỉ được chấp nhận khi có TERMINATE (hoặc không còn code).
         truncated_text: Quan sát khi phản hồi bị cắt và không chạy được gì ("" = dùng `no_code_text`).
         truncated_note: Ghi thêm vào quan sát khi chỉ chạy được phần đầu của khối code bị cắt.
-        repeated_note: Ghi thêm vào quan sát khi model chạy lại đúng code của bước trước.
+        repeated_note: Ghi thêm vào quan sát khi model chạy lại code đã chạy ở bước trước đó.
     """
 
     observation: Callable[[ExecutionResult, int, bool], str]
@@ -65,7 +65,7 @@ class ReActProtocol:
     truncated_text: str = ""
     truncated_note: str = ""
     repeated_note: str = (
-        "Note: You just executed the exact same code as the previous step. "
+        "Note: You just executed the exact same code as an earlier step. "
         "Do NOT repeat it — either write different code (with print()/display()) or output your final answer now."
     )
 
@@ -168,7 +168,7 @@ class ReActLoop:
             max_images_in_context: Ảnh trung gian tối đa trong ngữ cảnh.
             image_max_side: Cạnh dài tối đa của ảnh trung gian khi gửi.
             on_max_steps: "fallback" | "force_answer" (áp dụng cả khi dừng sớm vì không tiến triển).
-            max_stalls: Số bước liên tiếp không tiến triển (chạy lại đúng code vừa chạy, hoặc không có code) thì dừng
+            max_stalls: Số bước liên tiếp không tiến triển (chạy lại code đã chạy trước đó, hoặc không có code) thì dừng
                 vòng lặp; 0 = tắt.
             force_max_tokens: Token tối đa của lượt chốt đáp án (ngắn để model đưa đáp án ngay, không lập luận lan man).
         """
@@ -236,6 +236,7 @@ class ReActLoop:
         n_tool_calls = n_tool_errors = n_exec_errors = 0
         last_reply = ""
         prev_code: str | None = None
+        done_codes: set[str] = set()     # code đã chạy THÀNH CÔNG (chạy lại là không có thông tin mới)
         stalls = 0
         steps_run = 0
         stalled = False
@@ -303,13 +304,17 @@ class ReActLoop:
             n_produced = len(res.displayed_images) + len(res.tool_visuals)
             obs = self.protocol.observation(res, n_produced if not self.visual_feedback else len(send), self.visual_feedback)
             norm_code = _normalize_code(code)
-            repeated = prev_code is not None and norm_code == prev_code
+            # Lặp bước ngay trước, hoặc quay lại code đã chạy thành công trước đó (vòng A-B-C-A-B-C).
+            # Code từng lỗi được phép chạy lại, vì có thể biến còn thiếu đã được định nghĩa ở bước sau.
+            repeated = norm_code == prev_code or norm_code in done_codes
             stalls = stalls + 1 if repeated else 0
             if unclosed and cut and self.protocol.truncated_note:
                 obs += "\n" + self.protocol.truncated_note
             if repeated:
                 obs += "\n" + self.protocol.repeated_note
             prev_code = norm_code
+            if res.success:
+                done_codes.add(norm_code)
             saved_all = []
             if self.trace is not None:
                 saved_all = [p for p in (self.trace.save_image(img, f"step{step}_display{i}") for i, img in enumerate(res.displayed_images)) if p]
