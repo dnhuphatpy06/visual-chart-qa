@@ -97,7 +97,21 @@ def test_qwen35_generate_forbids_math_sdpa_and_falls_back():
     attention = types.ModuleType("torch.nn.attention")
     attention.sdpa_kernel = fake_sdpa_kernel
     attention.SDPBackend = types.SimpleNamespace(FLASH_ATTENTION="flash", EFFICIENT_ATTENTION="efficient", MATH="math")
-    fakes = {"torch": torch, "torch.nn": types.ModuleType("torch.nn"), "torch.nn.attention": attention}
+    def sdpa(query, key, value, **kwargs):
+        return key.shape, value.shape, kwargs
+
+    class FakeTensor:
+        def __init__(self, *shape):
+            self.shape = shape
+
+        def repeat_interleave(self, n, dim):
+            shape = list(self.shape)
+            shape[dim] *= n
+            return FakeTensor(*shape)
+
+    torch.nn = types.ModuleType("torch.nn")
+    torch.nn.functional = types.SimpleNamespace(scaled_dot_product_attention=sdpa)
+    fakes = {"torch": torch, "torch.nn": torch.nn, "torch.nn.attention": attention}
 
     class FakeModel:
         def __init__(self, error: Exception | None = None):
@@ -105,6 +119,8 @@ def test_qwen35_generate_forbids_math_sdpa_and_falls_back():
 
         def generate(self, **kwargs):
             self.seen.append(list(active))
+            q, kv = FakeTensor(1, 16, 5, 8), FakeTensor(1, 4, 5, 8)
+            self.attention = torch.nn.functional.scaled_dot_product_attention(q, kv, kv, enable_gqa=True)
             if active and self.error is not None:
                 raise self.error
             return "ok"
@@ -120,6 +136,8 @@ def test_qwen35_generate_forbids_math_sdpa_and_falls_back():
 
         mllm, out = run()
         assert out == "ok" and mllm._model.seen == [[["flash", "efficient"]]]
+        assert mllm._model.attention == ((1, 16, 5, 8), (1, 16, 5, 8), {})     # đủ 16 đầu, bỏ enable_gqa
+        assert torch.nn.functional.scaled_dot_product_attention is sdpa        # trả lại hàm gốc
 
         mllm, out = run(RuntimeError("No available kernel. Aborting execution."))
         assert out == "ok" and mllm._model.seen[-1] == [] and not mllm._efficient_sdpa
@@ -136,3 +154,22 @@ def test_qwen35_generate_forbids_math_sdpa_and_falls_back():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
+
+
+def test_expanded_gqa_matches_native_gqa_on_cpu():
+    """Với torch thật (CPU, tensor nhỏ, không model): nhân key/value cho kết quả y như `enable_gqa` gốc."""
+    try:
+        import torch
+    except ImportError:
+        return
+    from src.mllm.local_vlm import _expanded_gqa
+
+    gen = torch.Generator().manual_seed(0)
+    query = torch.randn(1, 16, 7, 8, generator=gen)
+    key, value = torch.randn(1, 4, 7, 8, generator=gen), torch.randn(1, 4, 7, 8, generator=gen)
+    original = torch.nn.functional.scaled_dot_product_attention
+    native = original(query, key, value, is_causal=True, enable_gqa=True)
+    with _expanded_gqa():
+        expanded = torch.nn.functional.scaled_dot_product_attention(query, key, value, is_causal=True, enable_gqa=True)
+    assert torch.allclose(native, expanded, atol=1e-5)
+    assert torch.nn.functional.scaled_dot_product_attention is original

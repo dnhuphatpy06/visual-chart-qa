@@ -26,6 +26,7 @@ Usage (trong notebook Kaggle):
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 from typing import Any
@@ -115,6 +116,33 @@ def _cap_pixels(images: list[Image.Image], max_pixels: int) -> list[Image.Image]
             img = img.resize((max(28, int(w * scale)), max(28, int(h * scale))), Image.LANCZOS)
         out.append(img)
     return out
+
+
+@contextlib.contextmanager
+def _expanded_gqa():
+    """Trong khối này, `scaled_dot_product_attention` nhận key/value đã nhân đủ số đầu của query.
+
+    Qwen3.5 dùng grouped-query attention (16 đầu query, 4 đầu key/value) và transformers đưa thẳng cho SDPA với
+    `enable_gqa=True`. Backend tiết kiệm bộ nhớ không nhận dạng này ("require query, key and value to have the same
+    num_heads") và T4 không có FlashAttention, nên chỉ còn "MATH". Nhân key/value tốn thêm vài chục MB.
+    """
+    import torch
+
+    functional = torch.nn.functional
+    original = functional.scaled_dot_product_attention
+
+    def attention(query: Any, key: Any, value: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs.pop("enable_gqa", None)
+        if key.shape[-3] != query.shape[-3]:
+            key = key.repeat_interleave(query.shape[-3] // key.shape[-3], dim=-3)
+            value = value.repeat_interleave(query.shape[-3] // value.shape[-3], dim=-3)
+        return original(query, key, value, *args, **kwargs)
+
+    functional.scaled_dot_product_attention = attention
+    try:
+        yield
+    finally:
+        functional.scaled_dot_product_attention = original
 
 
 # ---------------------------------------------------------------------------
@@ -513,12 +541,12 @@ class LocalHFVLMClient(BaseMLLM):
         return text, usage
 
     def _run_generate(self, inputs: Any, kw: dict[str, Any]) -> Any:
-        """Gọi `model.generate`; với Qwen3.5 thì cấm backend SDPA "MATH".
+        """Gọi `model.generate`; với Qwen3.5 thì nhân đủ đầu key/value và cấm backend SDPA "MATH".
 
         Đo trên Kaggle T4 (torch 2.11): dù `attn_implementation="sdpa"`, lớp full-attention của Qwen3.5 vẫn chạy
-        bằng "MATH" (dựng ma trận N×N float32, VRAM tăng theo bình phương độ dài prompt nên agent bị tràn), trong
-        khi "EFFICIENT_ATTENTION" chạy được trên đúng cỡ tensor đó và tốn rất ít. Nếu PyTorch báo không có backend
-        nào chạy được thì quay về mặc định cho các lượt sau.
+        bằng "MATH" (dựng ma trận N×N float32, VRAM tăng theo bình phương độ dài prompt nên agent bị tràn) vì số đầu
+        key/value khác số đầu query (xem `_expanded_gqa`). Nếu PyTorch vẫn báo không có backend nào chạy được thì
+        quay về mặc định cho các lượt sau.
 
         Args:
             inputs: Đầu vào đã qua processor.
@@ -532,7 +560,7 @@ class LocalHFVLMClient(BaseMLLM):
             from torch.nn.attention import SDPBackend, sdpa_kernel
 
             try:
-                with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
+                with _expanded_gqa(), sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
                     return self._model.generate(**inputs, **kw)
             except torch.cuda.OutOfMemoryError:
                 raise
