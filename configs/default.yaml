@@ -53,6 +53,15 @@ agent:
   # Hỏi lại thông tin trục: chỉ với mẫu vào agent, khi biểu đồ có hệ trục mà thiếu mốc x/y, trục giá trị không phải số
   # hoặc có trục tung phải đáng ngờ (khi đó cột/đường/miền được xét lại có phải combination không). Giá trị = số vòng tối đa (0 = tắt). Bật: --set agent.metadata_repair_rounds=1
   metadata_repair_rounds: 0
+  # --- Cache theo ảnh (một ảnh có nhiều câu hỏi). KHÔNG cache suy luận: phân loại câu hỏi, trả lời, bước ReAct ---
+  metadata_cache_path: null           # file JSONL; khác null = metadata mỗi ảnh chỉ trích một lần (đổi model/prompt tự bỏ qua)
+  tool_cache: false                   # true = tool gọi lại trên cùng ảnh, cùng tham số lấy kết quả cũ (trong RAM)
+  tool_cache_images: 4                # số ảnh gần nhất giữ kết quả tool
+  # Prompt P1/P2 ghi đè (null = prompt của repo), hỏi lại riêng chart_type khi thiếu, cỡ ảnh gửi khi trích metadata
+  metadata_prompt: null
+  question_prompt: null
+  retry_chart_type: true
+  metadata_image_max_side: null
   # Giới hạn token của JSON metadata và của mỗi lượt hỏi lại trục (chỉ là trần; JSON bị cắt thì mất thông tin)
   metadata_max_tokens: 768
   repair_max_tokens: 512
