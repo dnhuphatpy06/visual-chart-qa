@@ -151,3 +151,25 @@ def test_runner_full_log_and_cache_stats() -> None:
         assert stats["metadata_cache"]["hits"] == 1 and stats["tool_cache"]["enabled"] is True
         preds = (out_dir / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
         assert [json.loads(p)["correct"] for p in preds] == [True, True]
+
+
+def test_failed_llm_call_logs_error_and_split_device_kept() -> None:
+    """Lượt gọi lỗi in ra lỗi (không in "Nones"); `assign_devices` giữ nguyên model chia nhiều GPU."""
+    from src.agent.trace import TraceRecorder
+    from src.experiments import environment
+
+    screen = io.StringIO()
+    with contextlib.redirect_stdout(screen):
+        rec = TraceRecorder("s", None, echo="full")
+        rec.log_mllm_call("react_step_2", "", {"error": "OutOfMemoryError: hết VRAM"}, n_images=3)
+    text = screen.getvalue()
+    assert "LỖI (3 ảnh): OutOfMemoryError" in text and "None" not in text
+
+    original = environment.gpu_report
+    environment.gpu_report = lambda: ["cuda:0", "cuda:1"]
+    try:
+        cfg = {"models": {"m": {"device": "balanced"}, "n": {"device": "cuda:1"}}}
+        assert environment.assign_devices(cfg, "m")["models"]["m"]["device"] == "balanced"
+        assert environment.assign_devices(cfg, "n")["models"]["n"]["device"] == "cuda:0"
+    finally:
+        environment.gpu_report = original

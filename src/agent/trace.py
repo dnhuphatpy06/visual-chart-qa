@@ -298,7 +298,9 @@ class TraceRecorder:
         if prompt is not None:
             rec["prompt"] = prompt
         self.data["mllm_calls"].append(rec)
-        if self.full:
+        if self.echo and (info or {}).get("error"):
+            _say(f"[{self.sample_id}] [LLM] [{purpose}] LỖI ({n_images} ảnh): {info['error']}")
+        elif self.full:
             lat = (info or {}).get("latency_sec")
             usage = _json((info or {}).get("usage") or {})
             _say(f"[{self.sample_id}] [LLM] [{purpose}] {lat}s, {n_images} ảnh, usage={usage}\n" + _block(response))

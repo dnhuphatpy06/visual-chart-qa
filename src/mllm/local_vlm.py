@@ -305,8 +305,9 @@ class LocalHFVLMClient(BaseMLLM):
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_use_double_quant=True,
             )
-        if self.device == "auto":
-            kwargs["device_map"] = "auto"
+        if self.device in ("auto", "balanced"):
+            # "auto" lấp đầy GPU 0 trước; "balanced" chia đều trọng số để mỗi GPU còn chỗ cho activation/KV cache
+            kwargs["device_map"] = self.device
             if self.max_memory:
                 kwargs["max_memory"] = {int(k) if str(k).isdigit() else k: v for k, v in self.max_memory.items()}
         else:

@@ -94,7 +94,7 @@ def assign_devices(cfg: dict[str, Any], model_key: str | None = None) -> dict[st
     updates: dict[str, Any] = {"tools": {"device": "cuda:1" if n >= 2 else "cuda:0"}}
     if model_key and model_key in cfg.get("models", {}):
         dev = cfg["models"][model_key].get("device", "cuda:0")
-        if dev != "auto":
+        if dev not in ("auto", "balanced"):     # model chia nhiều GPU thì giữ nguyên
             updates["models"] = {model_key: {"device": "cuda:0"}}
     return deep_update(cfg, updates)
 

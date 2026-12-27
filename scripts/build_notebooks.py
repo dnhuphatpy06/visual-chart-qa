@@ -80,7 +80,8 @@ def notebook(cells: list[dict[str, Any]]) -> dict[str, Any]:
 # ----------------------------------------------------------------------------------------------
 # Khối dùng chung
 # ----------------------------------------------------------------------------------------------
-def config_cell(experiments: list[str], extra: str = "", subset_name: str = "per10", per_type: int = 10) -> dict[str, Any]:
+def config_cell(experiments: list[str], extra: str = "", subset_name: str = "per10", per_type: int = 10,
+                only_unannotated: bool = False) -> dict[str, Any]:
     """Ô cấu hình đầu notebook (người dùng chỉ cần sửa ô này).
 
     Args:
@@ -102,7 +103,7 @@ def config_cell(experiments: list[str], extra: str = "", subset_name: str = "per
         SUBSET_NAME = "{subset_name}"              # tên manifest; CÙNG tên + cùng tham số => cùng tập mẫu ở mọi notebook
         PER_TYPE = {per_type}                      # số mẫu mỗi loại biểu đồ (0 = không phân tầng)
         SIZE = 0                           # tổng số mẫu (0 = không giới hạn / trần tổng khi dùng PER_TYPE)
-        ONLY_UNANNOTATED = False           # True = bỏ biểu đồ có in số (ChartX *_num)
+        ONLY_UNANNOTATED = {str(only_unannotated):<16}# True = bỏ biểu đồ có in số (ChartX *_num)
         SEED = 42
         LIMIT = None                       # chạy thử N mẫu đầu (None = toàn bộ manifest)
         START_IDX = 0                      # chia lô chạy song song nhiều acc Kaggle (vd Acc1: 0..575, Acc2: 575..None)
@@ -663,6 +664,11 @@ AGENT_CACHE_CODE = code('''
     }}
     OVERRIDES = deep_update(AGENT_OVERRIDES, OVERRIDES)     # giá trị bạn đặt trong OVERRIDES được ưu tiên
     print({k: v for k, v in OVERRIDES["agent"].items() if k not in ("metadata_prompt", "question_prompt")})
+
+    # Chia trọng số MLLM ra 2 GPU: để nguyên ở cuda:0 thì prompt dài + ảnh trung gian của agent gây tràn VRAM
+    if SPLIT_MLLM_GPUS and MODEL and len(gpus) >= 2:
+        cfg["models"][MODEL].update(device="balanced", max_memory=MLLM_MAX_MEMORY)
+        print(f"{MODEL}: chia trên 2 GPU (trần trọng số {MLLM_MAX_MEMORY}); SAM + OCR vẫn ở cuda:1")
 ''')
 
 AGENT_GROUP_CODE = code('''
@@ -703,10 +709,11 @@ AGENT_RUN_CODE = code('''
     shard_tag = f"__{START_IDX}_{END_IDX or 'end'}" if (START_IDX or END_IDX is not None) else ""
     if shard_tag:
         print(f"Chạy lô [{lo}:{hi}] -> {len(batch_samples)}/{len(samples)} mẫu")
+    subset_tag = "__unannotated" if ONLY_UNANNOTATED else ""     # không lẫn với kết quả của tập đủ cả hai loại
     run_dirs = {}
     for name in EXPERIMENTS:
         mkey = exp_model_key(get_experiment(cfg, name), cfg, MODEL)
-        rname = f"{name}__{mkey}{shard_tag}"
+        rname = f"{name}__{mkey}{subset_tag}{shard_tag}"
         run_dirs[name] = run_experiment(name, batch_samples, out_root=OUT_ROOT, model=MODEL, lang=LANG,
                                         limit=LIMIT, overrides=OVERRIDES, demo_samples=0, cfg=cfg, resume=True,
                                         run_name=rname, log_detail=LOG_DETAIL)
@@ -742,14 +749,20 @@ NOTEBOOKS["06_chartagent.ipynb"] = [
            bằng ảnh trung gian** gửi lại model.
         4. **Fallback** về MLLM gốc khi tool không đáng tin hoặc hết số bước.
 
-        Phần cứng: Kaggle 2×T4 — MLLM ở `cuda:0`, SAM + OCR ở `cuda:1`.
+        Phần cứng: Kaggle 2×T4 — MLLM chia trên `cuda:0` + `cuda:1` (`SPLIT_MLLM_GPUS`), SAM + OCR ở `cuda:1`.
 
         **Lần chạy này:** nhánh `vichartx/test-qwen-35-9b`, Qwen3.5-9B (4-bit), trích metadata như đã thử ở notebook
         `00b`, cache metadata + kết quả tool theo ảnh (không cache suy luận), log chi tiết từng ảnh (mục 1b).
+        Chỉ chạy biểu đồ **không in số** (`ONLY_UNANNOTATED = True`, manifest `per10_unannotated`).
     ''' + SAVED_INFO.format(extra=AGENT_EXTRA)),
-    config_cell(["E6_chartagent"], extra='''
+    config_cell(["E6_chartagent"], subset_name="per10_unannotated", only_unannotated=True, extra='''
         BRANCH = "vichartx/test-qwen-35-9b"  # code cache + log nằm ở nhánh này (PHẢI đã push lên GitHub)
         MODEL = "qwen35_9b_4bit_local"     # Qwen3.5-9B 4-bit NF4 (configs/models.yaml; bản 8-bit: "qwen35_9b_8bit_local")
+        # ---- VRAM ----
+        SPLIT_MLLM_GPUS = True             # chia trọng số MLLM đều ra 2 GPU (False = toàn bộ ở cuda:0)
+        MLLM_MAX_MEMORY = {0: "13GiB", 1: "7GiB"}    # trần trọng số mỗi GPU; cuda:1 còn phải chứa SAM + OCR
+        import os
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")   # giảm phân mảnh VRAM
         # ---- Trích metadata: giữ đúng cấu hình đã thử ở notebook 00b ----
         QUESTION_CLASSIFIER = "llm"        # "llm" | "rule"
         TWO_STEP_METADATA = False          # False = một prompt duy nhất
