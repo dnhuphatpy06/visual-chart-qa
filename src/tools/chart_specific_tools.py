@@ -908,7 +908,9 @@ class EdgePoints(list):
         if len(self) != 2:
             return super().__repr__()
         first, second = ("TOP", "BOTTOM") if self.vertical else ("LEFT", "RIGHT")
-        note = "y tăng xuống dưới; giá trị dải = v(TOP) - v(BOTTOM)" if self.vertical else "giá trị đoạn = v(RIGHT) - v(LEFT)"
+        axis, diff = ("y", "TOP - BOTTOM") if self.vertical else ("x", "RIGHT - LEFT")
+        note = (f"tọa độ PIXEL, chưa phải giá trị. Lấy trục bằng axis_localizer, đổi từng {axis} bằng "
+                f"interpolate_pixel_to_value, rồi mới tính {diff}")
         return f"[{first} {self[0]!r}, {second} {self[1]!r}]  # {note}"
 
 

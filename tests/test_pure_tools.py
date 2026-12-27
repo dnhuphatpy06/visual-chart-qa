@@ -75,7 +75,7 @@ def test_edgepoints_ignore_far_pixels_and_filled_area_dot() -> None:
         assert edges == [(300, 150), (300, 250)] and edges[0][1] == 150
         # in ra có nhãn biên (kể cả sau deepcopy của cache tool) để model không đổi nhầm trên/dưới
         for shown in (repr(edges), repr(copy.deepcopy(edges))):
-            assert shown.startswith("[TOP (300, 150), BOTTOM (300, 250)]") and "v(TOP) - v(BOTTOM)" in shown
+            assert shown.startswith("[TOP (300, 150), BOTTOM (300, 250)]") and "PIXEL" in shown and "interpolate_pixel_to_value" in shown
         assert get_edgepoints(img, rgb_of_interest=gray, ticker_label="x", lineplot_get_dot=True) == [(300, 150), (300, 250)]
         assert len(get_edgepoints(line, rgb_of_interest=(200, 0, 0), ticker_label="x", lineplot_get_dot=True)) == 1
 
