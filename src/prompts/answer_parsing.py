@@ -34,7 +34,10 @@ _ANSWER_PATTERNS = (
     # Bản dịch của "My final answer is ..." (CoT VI)
     re.compile(r"Đáp án cuối cùng của (?:tôi|mình) là\s*:?\s*(.+)", re.IGNORECASE),
 )
-_FALLBACK_RE = re.compile(r"(?:^|\n)\s*\**FALLBACK\**\s*:\s*(.*)", re.IGNORECASE)
+# Đầu dòng, có thể đứng sau "ANSWER:" (model nhỏ hay viết "ANSWER: FALLBACK: ..." ở lượt chốt đáp án)
+_FALLBACK_RE = re.compile(
+    r"(?:^|\n)\s*(?:\**(?:ANSWER|Final Answer|Đáp án)\**\s*:\s*\**\s*)?\**FALLBACK\**\s*:\s*(.*)", re.IGNORECASE
+)
 _PLACEHOLDER_RE = re.compile(r"^[<{\[]?\s*(your answer|answer here|answer|câu trả lời[^>}\]]*|đáp án[^>}\]]*)\s*[>}\]]?$", re.IGNORECASE)
 _THOUGHT_RE = re.compile(r"THOUGHT\s*\d*\s*:\s*(.*?)(?=\n\s*(?:ACTION|ANSWER|FALLBACK|Action|Final Answer)\b|\Z)", re.DOTALL | re.IGNORECASE)
 

@@ -80,7 +80,7 @@ agent:
   stop_sequences: ["OBSERVATION:", "\nObservation:", "Observation:"]
   exec_timeout_sec: 180               # giới hạn thời gian 1 khối code (chỉ áp dụng trên Linux)
   max_stdout_chars: 2500
-  # Dừng sớm khi từng này bước liên tiếp không tiến triển (chạy lại đúng code cũ hoặc không có code); 0 = tắt
+  # Dừng sớm khi từng này bước liên tiếp không tiến triển (chạy lại code đã chạy trước đó hoặc không có code); 0 = tắt
   max_stalls: 2
   # Khi hết max_steps hoặc dừng sớm: "force_answer" (yêu cầu agent chốt đáp án từ các quan sát đã có) | "fallback"
   # (bỏ kết quả của agent, gọi MLLM trả lời trực tiếp - như paper). force_answer không ra đáp án thì vẫn fallback.

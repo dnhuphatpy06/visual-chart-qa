@@ -146,12 +146,12 @@ Nếu không cần hành động, trả lời ANSWER: <đáp án> và kết thú
 # ---------------------------------------------------------------------------
 OBS_SUCCESS_EN = (
     "OBSERVATION: Execution success. The output is as follows:\n{stdout}\n{image_note}"
-    "Please generate the next THOUGHT and ACTION. If you can get the answer, please also reply with "
-    "ANSWER: <your answer> and end with TERMINATE."
+    "If you have enough data, reply ANSWER: <your answer> now and end with TERMINATE; "
+    "otherwise generate the next THOUGHT and ACTION."
 )
 OBS_SUCCESS_VI = (
     "OBSERVATION: Thực thi thành công. Kết quả như sau:\n{stdout}\n{image_note}"
-    "Hãy sinh THOUGHT và ACTION tiếp theo. Nếu đã có đáp án, trả lời ANSWER: <đáp án> và kết thúc bằng TERMINATE."
+    "Nếu đã đủ dữ liệu, trả lời ANSWER: <đáp án> ngay và kết thúc bằng TERMINATE; nếu chưa thì sinh THOUGHT và ACTION tiếp theo."
 )
 OBS_NO_STDOUT_EN = "(no printed output)"
 OBS_NO_STDOUT_VI = "(không có kết quả in ra)"

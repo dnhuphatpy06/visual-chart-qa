@@ -135,23 +135,40 @@ def group_words_into_lines(words: list[OCRDetection], gap_factor: float = 0.9) -
     Returns:
         Danh sách cụm chữ (OCRDetection), độ tin cậy là trung bình các từ.
     """
-    remaining = sorted(words, key=lambda d: (d.center[1], d.bbox[0]))
+    # Bước 1: gom từ thành HÀNG theo độ chồng lấn dọc với dải y trung bình của hàng. Không được dựa vào thứ tự
+    # tâm y để ghép: từ có dấu tiếng Việt (ệ, ộ, ụ) có tâm lệch vài pixel so với từ bên cạnh.
+    rows: list[list[OCRDetection]] = []
+    bands: list[tuple[float, float]] = []
+    for word in sorted(words, key=lambda d: (d.center[1], d.bbox[0])):
+        best, best_ov = None, 0.0
+        for i, (top, bottom) in enumerate(bands):
+            overlap = min(word.bbox[3], bottom) - max(word.bbox[1], top)
+            if overlap >= 0.5 * min(word.height, bottom - top) and overlap > best_ov:
+                best, best_ov = i, overlap
+        if best is None:
+            rows.append([word])
+            bands.append((word.bbox[1], word.bbox[3]))
+        else:
+            rows[best].append(word)
+            n = len(rows[best])
+            top, bottom = bands[best]
+            bands[best] = (top + (word.bbox[1] - top) / n, bottom + (word.bbox[3] - bottom) / n)
+
+    # Bước 2: trong mỗi hàng đi từ trái sang phải, tách cụm ở khoảng trống lớn
     lines: list[list[OCRDetection]] = []
-    for word in remaining:
-        placed = False
-        for line in lines:
+    for row in rows:
+        row.sort(key=lambda d: d.bbox[0])
+        line = [row[0]]
+        for word in row[1:]:
             last = line[-1]
-            ov_top = max(word.bbox[1], last.bbox[1])
-            ov_bot = min(word.bbox[3], last.bbox[3])
-            overlap = max(0, ov_bot - ov_top)
             h = min(word.height, last.height)
             gap = word.bbox[0] - last.bbox[2]
-            if overlap >= 0.5 * h and -h <= gap <= gap_factor * max(word.height, last.height):
+            if -h <= gap <= gap_factor * max(word.height, last.height):
                 line.append(word)
-                placed = True
-                break
-        if not placed:
-            lines.append([word])
+            else:
+                lines.append(line)
+                line = [word]
+        lines.append(line)
 
     merged: list[OCRDetection] = []
     for line in lines:

@@ -877,3 +877,11 @@ def test_rerun_after_fixing_error_is_not_a_repeat() -> None:
     steps = out.trace["steps"]
     assert out.answer == "3" and steps[2]["stdout"].strip() == "3.0"
     assert "earlier step" not in steps[2]["observation"]
+
+
+def test_forced_answer_fallback_goes_to_direct_model() -> None:
+    """Lượt chốt đáp án viết "ANSWER: FALLBACK: ..." thì phải gọi model gốc, không lấy chuỗi đó làm đáp án."""
+    mllm = ScriptedMLLM(META_AND_TYPE + [SAME_CODE, "THOUGHT: x\nANSWER: FALLBACK: wrong band\nTERMINATE",
+                                         "My final answer is 33%"])
+    out = _run(mllm, max_steps=1)
+    assert out.route == "fallback_mllm" and out.answer == "33%" and out.fallback_reason == "wrong band"

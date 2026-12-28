@@ -123,3 +123,20 @@ def test_segment_masks_print_compactly() -> None:
     text = repr(masks)
     assert "rgb" in text and "bbox" in text and "False" not in text and len(text) < 400, text
     assert masks[0]["segmentation"].shape == (200, 300)
+
+
+def test_ocr_words_group_into_lines_despite_vietnamese_marks() -> None:
+    """Từ có dấu nặng có tâm lệch vài pixel vẫn phải ghép đúng thứ tự trái sang phải; hàng khác nhau không bị trộn."""
+    from src.tools.models_loader import OCRDetection, group_words_into_lines
+
+    def texts(*words):
+        return [d.text for d in group_words_into_lines([OCRDetection(t, box, 0.9) for t, box in words])]
+
+    assert texts(("Việt", (100, 1080, 190, 1122)), ("Nam", (205, 1083, 300, 1113))) == ["Việt Nam"]
+    assert texts(("Kinh", (100, 50, 170, 80)), ("tế", (185, 50, 215, 82)), ("Nhà", (230, 49, 300, 81)),
+                 ("nước", (315, 53, 400, 79))) == ["Kinh tế Nhà nước"]
+    # khoảng trống lớn (hai mục chú giải) thì tách; hai hàng sát nhau thì không trộn
+    assert texts(("Ấn", (100, 100, 130, 134)), ("Độ", (140, 100, 175, 138)), ("Ecuador", (300, 103, 420, 130))) == [
+        "Ấn Độ", "Ecuador"]
+    assert texts(("dòng", (100, 100, 170, 130)), ("một", (180, 104, 240, 134)), ("dòng", (100, 136, 170, 166)),
+                 ("hai", (180, 134, 230, 164))) == ["dòng một", "dòng hai"]

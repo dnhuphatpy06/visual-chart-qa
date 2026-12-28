@@ -61,3 +61,12 @@ def test_unclosed_code_block() -> None:
     assert extract_python_code("```python\nprint(1)\n```\ntiếp: ```python\nfoo(") == "print(1)"
     assert extract_final_answer(head + "x = 1\n# ANSWER: 9\nfoo(") is None
     assert extract_final_answer("ANSWER: 5\n```") == "5"
+
+
+def test_fallback_after_answer_prefix() -> None:
+    """"ANSWER: FALLBACK: ..." là yêu cầu fallback, không phải đáp án; câu chỉ nhắc chữ fallback thì không."""
+    from src.prompts.answer_parsing import detect_fallback
+
+    for head in ("", "ANSWER: ", "Final Answer: ", "**ANSWER:** ", "Đáp án: "):
+        assert detect_fallback(f"THOUGHT: x\n{head}FALLBACK: tool sai dải.\nTERMINATE") == "tool sai dải.", head
+    assert detect_fallback("THOUGHT: không cần FALLBACK: kết quả ổn\nANSWER: 3") is None
