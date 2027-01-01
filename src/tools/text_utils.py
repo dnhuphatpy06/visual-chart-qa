@@ -132,6 +132,72 @@ def best_fuzzy_match(
     return best_idx, best_score
 
 
+def _compact_label(text: str) -> str:
+    """Dạng gọn để so khớp chính xác: chữ thường, bỏ dấu, bỏ khoảng trắng và dấu câu.
+
+    Args:
+        text: Chuỗi gốc.
+
+    Returns:
+        Chuỗi gọn (vd "Nông - lâm" -> "nonglam").
+    """
+    return re.sub(r"[\W_]+", "", strip_accents(normalize_label(text)))
+
+
+def digits_compatible(query: str, text: str) -> bool:
+    """Hai nhãn có khớp nhau về các dãy chữ số không.
+
+    Dãy số của `query` phải nằm liền mạch trong dãy số của `text` hoặc ngược lại, nên "NT2" hợp với dòng OCR
+    "NT2, -14%" nhưng "Ứng viên 3" không hợp "Ứng viên 1" và "Q1-2025" không hợp "Q1-2024".
+
+    Args:
+        query: Nhãn cần tìm.
+        text: Nhãn ứng viên (tên mục hoặc dòng OCR).
+
+    Returns:
+        True nếu không mâu thuẫn về số.
+    """
+    a, b = re.findall(r"\d+", query or ""), re.findall(r"\d+", text or "")
+
+    def contains(big: list[str], small: list[str]) -> bool:
+        return any(big[i:i + len(small)] == small for i in range(len(big) - len(small) + 1))
+
+    return contains(b, a) or contains(a, b)
+
+
+def match_legend_label(
+    query: str,
+    names: list[str],
+    min_score: float = 80.0,
+    min_gap: float = 10.0,
+) -> tuple[int | None, list[tuple[int, float]]]:
+    """Chọn tên mục chú giải ứng với `query`: khớp chính xác trước, chỉ nhận sai lệch nhỏ kiểu lỗi OCR.
+
+    1. Trùng nhau sau khi bỏ hoa/thường, dấu, khoảng trắng và dấu câu: chọn luôn.
+    2. Không có thì xét các tên có `fuzzy_score >= min_score` và không mâu thuẫn về số (`digits_compatible`); chỉ chọn
+       khi có đúng một tên đạt, hoặc tên cao nhất hơn tên nhì ít nhất `min_gap` điểm.
+    3. Còn lại không chọn: người gọi báo lỗi kèm các tên gần nhất.
+
+    Args:
+        query: Tên cần tìm.
+        names: Các tên ứng viên.
+        min_score: Điểm khớp mờ tối thiểu ở bước 2.
+        min_gap: Khoảng cách điểm tối thiểu giữa tên cao nhất và tên nhì.
+
+    Returns:
+        (chỉ số tên được chọn hoặc None, danh sách (chỉ số, điểm) sắp theo điểm giảm dần).
+    """
+    ranked = sorted(((i, fuzzy_score(query, n)) for i, n in enumerate(names)), key=lambda t: -t[1])
+    key = _compact_label(query)
+    exact = [i for i, n in enumerate(names) if key and _compact_label(n) == key]
+    if len(exact) == 1:
+        return exact[0], ranked
+    ok = [(i, s) for i, s in ranked if s >= min_score and digits_compatible(query, names[i])]
+    if len(ok) == 1 or (len(ok) > 1 and ok[0][1] - ok[1][1] >= min_gap):
+        return ok[0][0], ranked
+    return None, ranked
+
+
 def _normalize_number_separators(token: str, lang_hint: str | None = None) -> str:
     """Đưa chuỗi số có dấu phân cách hàng nghìn/thập phân về dạng chuẩn Python (`1234.5`).
 

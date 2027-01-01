@@ -26,6 +26,7 @@ from src.tools.chart_specific_tools import (
     get_edgepoints,
     get_radial,
 )
+from src.tools.layout import ChartLayout, current_layout, layout_box, use_chart_layout
 from src.tools.models_loader import (
     SAM_CHECKPOINT_URLS,
     VisionModelsRegistry,
@@ -113,6 +114,7 @@ __all__ = [
     "BASIC_TOOLS_NAMESPACE",
     "CHART_SPECIFIC_TOOLS",
     "CHART_TOOLS_NAMESPACE",
+    "ChartLayout",
     "LegendMapping",
     "RadialSegment",
     "SAM_CHECKPOINT_URLS",
@@ -126,11 +128,14 @@ __all__ = [
     "configure_tool_cache",
     "configure_vision_models",
     "crop",
+    "current_layout",
     "emit_visual",
     "get_vision_registry",
+    "layout_box",
     "tool_cache_stats",
     "tool_names_for",
     "tools_namespace",
+    "use_chart_layout",
     "zoom",
     *CHART_TOOLS_NAMESPACE.keys(),
 ]

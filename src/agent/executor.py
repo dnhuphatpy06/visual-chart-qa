@@ -9,6 +9,8 @@
   các ảnh kiểm chứng do tool tự phát (`emit_visual`).
 - Giới hạn thời gian mỗi khối code (SIGALRM, chỉ trên Linux/Kaggle) và cắt stdout quá dài.
 - Thông báo lỗi rút gọn: dòng code gây lỗi + loại lỗi + thông điệp (dễ cho model sửa).
+- Mỗi khối code chạy trong `use_chart_layout(metadata, chart_image)`: tool đọc ngầm hộp tiêu đề/chú giải trong
+  metadata (src/tools/layout.py), model không phải truyền.
 
 Usage:
     from PIL import Image
@@ -34,6 +36,7 @@ import numpy as np
 from PIL import Image
 
 from src.tools import capture_tool_calls, tools_namespace
+from src.tools.layout import use_chart_layout
 
 
 class ExecutionTimeout(Exception):
@@ -206,6 +209,9 @@ class PythonToolExecutor:
         self.max_stdout_chars = max_stdout_chars
         self._step_images: list[Image.Image] = []
         self._stdout: io.StringIO | None = None
+        # Giữ riêng: code của agent có thể gán đè biến `chart_image` / `metadata` trong namespace
+        self._chart_image = chart_image
+        self._metadata = metadata or {}
         self.namespace: dict[str, Any] = {
             "__name__": "__agent__",
             **tools_namespace(toolset),
@@ -253,7 +259,8 @@ class PythonToolExecutor:
         buf = io.StringIO()
         start = time.perf_counter()
         error = error_full = None
-        with capture_tool_calls() as log:
+        # Bố cục (hộp tiêu đề/chú giải trong metadata) cho tool dùng ngầm; ảnh gốc là `chart_image` lúc khởi tạo
+        with capture_tool_calls() as log, use_chart_layout(self._metadata, self._chart_image):
             try:
                 compiled = compile(code, "<agent_cell>", "exec")
                 with contextlib.redirect_stdout(buf), _time_limit(self.timeout_sec), _fallback_image_open(self.namespace.get("chart_image")):

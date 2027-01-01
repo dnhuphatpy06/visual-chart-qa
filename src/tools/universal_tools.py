@@ -18,6 +18,12 @@ Khác paper (do paper không công bố mã):
   `get_marker_rgb` dùng được cả với `legend_image` lẫn ảnh gốc.
 - `segment_and_mark` hỗ trợ thêm backend "color" (không cần trọng số SAM) cho ảnh màu phẳng.
 - `axis_localizer` lọc mốc theo hàng/cột thẳng hàng và theo quan hệ tuyến tính (chống số lạ do OCR).
+- Bố cục ngầm (src/tools/layout.py): khi metadata có `legend_bbox` / `title_bbox` (MLLM trích, thang 0-1000),
+  `annotate_legend` chỉ OCR trong vùng chú giải và `clean_chart_image` tô thẳng hai hộp đó; không có thì chạy bằng OCR
+  trên cả ảnh như cũ.
+- Ô màu nằm bên trái chữ; khung chữ OCR hay bao luôn ô màu nên tìm cả ở đầu khung chữ (`_find_marker_near_text`).
+- `get_marker_rgb` theo `text_of_interest`: khớp chính xác trước, sai lệch nhỏ kiểu lỗi OCR mới nhận, khác dãy số thì không
+  bao giờ khớp; không chắc thì báo lỗi kèm các mục gần nhất (`match_legend_label`). Mapping rỗng thì báo lỗi.
 
 Usage:
     from PIL import Image
@@ -31,6 +37,7 @@ Usage:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,8 +58,17 @@ from src.tools.image_utils import (
     to_rgb_array,
     union_xyxy,
 )
+from src.tools.layout import layout_box
 from src.tools.models_loader import OCRDetection, get_vision_registry
-from src.tools.text_utils import fuzzy_score, normalize_label, parse_tick_value, split_numeric_tokens, strip_accents
+from src.tools.text_utils import (
+    digits_compatible,
+    fuzzy_score,
+    match_legend_label,
+    normalize_label,
+    parse_tick_value,
+    split_numeric_tokens,
+    strip_accents,
+)
 from src.tools.tracing import chart_tool, emit_visual
 
 try:
@@ -232,6 +248,35 @@ def _legend_terms(legend: Any) -> list[str]:
     return out
 
 
+def _is_colored(rgb: tuple[int, int, int]) -> bool:
+    """Màu có sắc độ (không xám, không gần đen)."""
+    return not (is_grayish(rgb) or max(rgb) < 60)
+
+
+def _prefer_fill_color(
+    pixels: np.ndarray, bg: tuple[int, int, int], rgb: tuple[int, int, int] | None
+) -> tuple[int, int, int] | None:
+    """Ô màu có viền xám/đen dày: viền chiếm nhiều pixel hơn phần tô nên `dominant_color` trả màu viền.
+
+    Args:
+        pixels: Các pixel của ô (HxWx3 hoặc Nx3).
+        bg: Màu nền.
+        rgb: Màu trội đã tính.
+
+    Returns:
+        Màu trội của phần có sắc độ nếu `rgb` là xám/đen mà phần có sắc độ chiếm từ 30% pixel khác nền;
+        ngược lại giữ `rgb` (ô xám thật, chữ đen).
+    """
+    if rgb is None or _is_colored(rgb):
+        return rgb
+    px = np.asarray(pixels).reshape(-1, 3).astype(np.int32)
+    ink = px[np.linalg.norm(px - np.array(bg, dtype=np.int32), axis=1) > 30]
+    fill = ink[(ink.max(axis=1) - ink.min(axis=1) > 18) & (ink.max(axis=1) >= 60)]
+    if len(ink) == 0 or len(fill) < 0.3 * len(ink):
+        return rgb
+    return dominant_color(fill)
+
+
 def _find_marker_near_text(
     arr: np.ndarray,
     bg: tuple[int, int, int],
@@ -239,7 +284,16 @@ def _find_marker_near_text(
     max_dist: int | None = None,
     require_color: bool = True,
 ) -> tuple[tuple[int, int, int, int], tuple[int, int, int]] | None:
-    """Tìm marker (ô màu, chấm tròn, đoạn thẳng) nằm bên trái một mục chữ chú giải.
+    """Tìm marker (ô màu, chấm tròn, đoạn thẳng) bên trái một mục chữ chú giải.
+
+    Khung chữ OCR hay bao luôn ô màu, nên ngoài vùng bên trái khung còn tìm ở đầu khung chữ (2x chiều cao chữ). Nét chữ
+    (của chính mục này hoặc mục đứng trước) dễ bị nhận nhầm, nên:
+    - thành phần không màu (xám/đen) chỉ được nhận khi có hình marker: khối đặc gần vuông/tròn hoặc đoạn thẳng nằm ngang;
+    - thành phần có màu trong khung chữ phải khá đặc.
+    - thành phần bên trái khung chỉ được nhận khi giữa nó và chữ không có nét nào khác rộng hơn ~một chữ cái (không lấy
+      ô màu của mục đứng trước trong chú giải nằm ngang).
+    Thứ tự ưu tiên: có màu bên trái khung > có màu trong khung > không màu bên trái khung > không màu trong khung. Bên
+    trái khung lấy thành phần gần chữ nhất; trong khung lấy thành phần trái nhất (ô màu đứng trước chữ).
 
     Args:
         arr: Ảnh RGB dạng mảng.
@@ -256,7 +310,7 @@ def _find_marker_near_text(
     th = max(4, y2 - y1)
     dist = max_dist if max_dist is not None else 3 * th
     wx1 = max(0, x1 - dist - 3 * th)
-    wx2 = max(0, x1 - 1)
+    wx2 = min(w_img, max(x1 - 1, min(x2, x1 + 2 * th)))
     wy1 = max(0, y1 - th // 2)
     wy2 = min(h_img, y2 + th // 2)
     if wx2 - wx1 < 3 or wy2 - wy1 < 3:
@@ -264,24 +318,102 @@ def _find_marker_near_text(
     window = arr[wy1:wy2, wx1:wx2]
     fg = color_distance(window, bg) > 50
     comps = connected_components(fg, min_area=4)
-    best = None
+    # Nhóm ưu tiên (số nhỏ hơn tốt hơn) -> (điểm trong nhóm, hộp, màu)
+    best: dict[int, tuple[float, tuple[int, int, int, int], tuple[int, int, int]]] = {}
     for comp in comps:
         cx, cy, cw, ch = comp.bbox
         if ch > 2.5 * th or cw > 5 * th:
             continue
-        rgb = dominant_color(window[comp.mask], exclude=[bg])
+        rgb = _prefer_fill_color(window[comp.mask], bg, dominant_color(window[comp.mask], exclude=[bg]))
         if rgb is None:
             continue
-        dark = max(rgb) < 60
-        if require_color and (is_grayish(rgb) or dark):
+        colored = _is_colored(rgb)
+        if require_color and not colored:
             continue
-        right_edge = cx + cw
-        score = right_edge - (100 if dark else 0)
-        if best is None or score > best[0]:
-            best = (score, (wx1 + cx, wy1 + cy, wx1 + cx + cw, wy1 + cy + ch), rgb)
-    if best is None:
+        box = (wx1 + cx, wy1 + cy, wx1 + cx + cw, wy1 + cy + ch)
+        is_outside = box[0] < x1
+        if is_outside and box[2] < x1:
+            # Giữa ô màu và chữ phải gần như trống: nét khác chen giữa rộng hơn ~một chữ cái (vd chữ của mục đứng trước)
+            # thì đây là ô của mục khác. Cho phép một phần chữ cái vì khung chữ chia theo tỉ lệ ký tự có thể lệch vào chữ.
+            band = slice(max(0, y1 - wy1), max(0, y2 - wy1))
+            between = fg[band, cx + cw: x1 - wx1] & ~comp.mask[band, cx + cw: x1 - wx1]
+            if int(between.any(axis=0).sum()) > 0.8 * th:
+                continue
+        fill = comp.area / float(max(1, cw * ch))
+        if colored:
+            if not is_outside and fill < 0.45:
+                continue  # chữ màu mảnh trong khung
+        else:
+            blob = 0.4 * th <= cw <= 3.5 * th and 0.4 * th <= ch <= 2.5 * th and fill >= 0.75
+            line = cw >= th and ch <= 0.5 * th and fill >= 0.75
+            if not (blob or line):
+                continue  # nét chữ xám/đen
+        group = (0 if is_outside else 1) if colored else (2 if is_outside else 3)
+        score = float(box[2]) if is_outside else float(-box[0])  # ngoài: gần chữ nhất; trong: trái nhất
+        if group not in best or score > best[group][0]:
+            best[group] = (score, box, rgb)
+    if not best:
         return None
-    return best[1], best[2]
+    _, box, rgb = best[min(best)]
+    return box, rgb
+
+
+def _text_after_marker(
+    text_bbox: tuple[int, int, int, int], marker_bbox: tuple[int, int, int, int] | None
+) -> tuple[int, int, int, int]:
+    """Bỏ phần ô màu khỏi khung chữ khi OCR trả khung bao luôn ô màu.
+
+    Args:
+        text_bbox: Khung chữ OCR.
+        marker_bbox: Hộp ô màu (None = không thấy).
+
+    Returns:
+        Khung chữ bắt đầu sau mép phải ô màu (giữ nguyên nếu ô màu nằm ngoài khung).
+    """
+    x1, y1, x2, y2 = text_bbox
+    if marker_bbox is None or marker_bbox[2] <= x1 or marker_bbox[2] + 1 >= x2:
+        return text_bbox
+    return marker_bbox[2] + 1, y1, x2, y2
+
+
+# Ô màu / đường marker hay bị OCR đọc thành một chữ cái hoặc ký hiệu đứng đầu dòng ("m Mỹ", "# Nhật Bản")
+_MARKER_JUNK = re.compile(r"^(?:(?:[^\W\d_]|[^\w\s]+|_+)\s+)+(?=\S)")
+
+
+def _strip_marker_junk(text: str) -> str:
+    """Bỏ các chữ cái đơn / ký hiệu đứng đầu dòng (thường là ô màu bị đọc nhầm); chữ số được giữ."""
+    return _MARKER_JUNK.sub("", text.strip())
+
+
+def _join_row_fragments(lines: list[OCRDetection], terms: list[str]) -> list[OCRDetection]:
+    """Ghép các mảnh chữ liền nhau trên một hàng khi OCR tách một tên chú giải ("Gentle" | "Breeze (3,4 m/s)").
+
+    Chỉ trả về chuỗi ghép gần trùng một tên trong `terms`, để không nối hai mục khác nhau của chú giải nằm ngang.
+
+    Args:
+        lines: Các cụm chữ OCR.
+        terms: Tên các mục chú giải.
+
+    Returns:
+        Danh sách `OCRDetection` ghép thêm (không gồm các cụm gốc).
+    """
+    joined: list[OCRDetection] = []
+    longest = max((len(t) for t in terms), default=0)
+    for first in lines:
+        text, box, conf = first.text, first.bbox, first.confidence
+        for det in sorted(lines, key=lambda d: d.bbox[0]):
+            x1, y1, x2, y2 = det.bbox
+            height = min(y2 - y1, box[3] - box[1])
+            same_row = min(y2, box[3]) - max(y1, box[1]) >= 0.5 * height
+            if not (same_row and x1 > box[0] and -0.3 * height <= x1 - box[2] <= 1.5 * height):
+                continue
+            text, box = f"{text} {det.text}", union_xyxy([box, det.bbox])
+            conf = min(conf, det.confidence)
+            if len(text) > longest + 3:
+                break
+            if any(len(text) <= len(t) + 3 and fuzzy_score(t, text) >= 85 for t in terms):
+                joined.append(OCRDetection(text, box, conf))
+    return joined
 
 
 def _looks_like_legend_line(line: str, term: str, terms: list[str]) -> bool:
@@ -326,16 +458,20 @@ def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_Lege
     entries: list[_LegendEntry] = []
 
     if terms:
+        # Thêm (không thay) bản đã bỏ ký tự rác: tên ngắn như "Mỹ" so với "m Mỹ" không đủ điểm khớp
+        cleaned = [OCRDetection(_strip_marker_junk(d.text), d.bbox, d.confidence)
+                   for d in lines if _strip_marker_junk(d.text) != d.text.strip()]
+        candidates = lines + cleaned + _join_row_fragments(lines + cleaned, terms)
         for term in terms:
             best: tuple[tuple[bool, bool, float], tuple[int, int, int, int]] | None = None
-            for det in lines:
+            for det in candidates:
                 score = fuzzy_score(term, det.text)
                 bbox = det.bbox
                 if len(det.text) > len(term) + 3:
                     sub, sub_score = _sub_bbox(det, term)
                     if sub_score > score:
                         bbox, score = sub, sub_score
-                if score < 70:
+                if score < 70 or not digits_compatible(term, det.text):  # "Q1-2025" không lấy dòng "Q1-2024"
                     continue
                 like = _looks_like_legend_line(det.text, term, terms)
                 colored = _find_marker_near_text(arr, bg, bbox, require_color=True) is not None
@@ -350,7 +486,7 @@ def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_Lege
             entries.append(
                 _LegendEntry(
                     text=term,
-                    text_bbox=best[1],
+                    text_bbox=_text_after_marker(best[1], marker[0] if marker else None),
                     marker_bbox=marker[0] if marker else None,
                     rgb=marker[1] if marker else None,
                 )
@@ -362,9 +498,14 @@ def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_Lege
             marker = _find_marker_near_text(arr, bg, det.bbox, require_color=True)
             if marker is None:
                 continue
-            entries.append(_LegendEntry(text=det.text, text_bbox=det.bbox, marker_bbox=marker[0], rgb=marker[1]))
+            entries.append(_LegendEntry(text=_strip_marker_junk(det.text), text_bbox=_text_after_marker(det.bbox, marker[0]),
+                                        marker_bbox=marker[0], rgb=marker[1]))
 
-    # Bỏ mục trùng vị trí (hai tên chú giải khớp cùng một cụm chữ)
+    return _unique_by_position(entries)
+
+
+def _unique_by_position(entries: list[_LegendEntry]) -> list[_LegendEntry]:
+    """Bỏ mục trùng vị trí (hai tên chú giải khớp cùng một cụm chữ), giữ mục đứng trước."""
     unique: list[_LegendEntry] = []
     for e in entries:
         if all(abs(e.text_bbox[0] - u.text_bbox[0]) > 3 or abs(e.text_bbox[1] - u.text_bbox[1]) > 3 for u in unique):
@@ -398,6 +539,8 @@ def annotate_legend(
 ) -> tuple[Image.Image, Image.Image, LegendMapping]:
     """Định vị chú giải, cắt vùng chú giải và đánh số từng mục (marker + chữ) để agent tự kiểm chứng.
 
+    Có bố cục ngầm (metadata có `legend_bbox`, xem src/tools/layout.py) thì chỉ tìm trong vùng chú giải đó.
+
     Args:
         image: Ảnh biểu đồ (PIL).
         legend: Danh sách tên mục chú giải (từ metadata). None/rỗng = tự phát hiện theo marker màu.
@@ -405,13 +548,14 @@ def annotate_legend(
     Returns:
         Bộ ba (legend_image, labeled_legend, bbox_mapping):
         - legend_image: ảnh cắt vùng chú giải (hoặc cả ảnh nếu không tìm thấy chú giải).
-        - labeled_legend: ảnh chú giải đã phóng to, khoanh và ghi số thứ tự từng mục.
+        - labeled_legend: ảnh chú giải đã phóng to, khoanh và ghi số thứ tự từng mục (khung đỏ: cả mục; khung xanh:
+          ô màu tìm được); mục có trong `legend` mà không tìm thấy được ghi ở dải "Not found".
         - bbox_mapping: `LegendMapping` {số: (tên, (x_min, y_min, x_max, y_max))} theo tọa độ
           legend_image; rỗng nếu không tìm thấy mục nào.
     """
     image = ensure_pil(image)
     W, H = image.size
-    entries = _locate_legend_entries(image, legend)
+    entries = _legend_entries_in_layout(image, legend)
     mapping = LegendMapping()
     mapping.full_size = (W, H)
 
@@ -458,8 +602,158 @@ def annotate_legend(
         draw.rectangle(
             [bx1 * scale - 2, by1 * scale - 2, bx2 * scale + 2, by2 * scale + 2], outline=(220, 20, 60), width=2
         )
+        if e.marker_bbox:  # khung ô màu: model thấy mục nào đã có ô màu, ô nào bị nhận nhầm
+            mx1, my1, mx2, my2 = mapping.markers[new_idx]
+            draw.rectangle([mx1 * scale - 1, my1 * scale - 1, mx2 * scale + 1, my2 * scale + 1],
+                           outline=(30, 90, 220), width=2)
         draw_label(draw, (max(0, bx1 * scale - font_size * 1.1), by1 * scale - 2), str(new_idx), size=font_size)
+    found_names = {normalize_label(e.text) for e in entries}
+    missing = [t for t in _legend_terms(legend) if normalize_label(t) not in found_names]
+    if missing:  # mục bị bỏ phải hiện ra, không để get_marker_rgb lỗi sau mới biết
+        labeled = add_caption_banner(labeled, f"Not found: {', '.join(missing)}"[:200], 14)
     return legend_image, labeled, mapping
+
+
+def _shift_entry(e: _LegendEntry, dx: int, dy: int) -> _LegendEntry:
+    """Dời một mục chú giải tìm trên vùng cắt về tọa độ ảnh gốc.
+
+    Args:
+        e: Mục chú giải (tọa độ vùng cắt).
+        dx: Độ lệch x của vùng cắt.
+        dy: Độ lệch y của vùng cắt.
+
+    Returns:
+        Mục chú giải theo tọa độ ảnh gốc.
+    """
+    def move(b: tuple[int, int, int, int] | None) -> tuple[int, int, int, int] | None:
+        return None if b is None else (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy)
+
+    return _LegendEntry(text=e.text, text_bbox=move(e.text_bbox), marker_bbox=move(e.marker_bbox), rgb=e.rgb)
+
+
+# Phần đệm (trái, trên, phải, dưới; theo tỉ lệ ảnh) khi cắt vùng chú giải: trái rộng hơn vì ô màu đứng trước chữ.
+LEGEND_CROP_PAD = (0.03, 0.01, 0.01, 0.01)
+
+
+def _swatch_boxes(arr: np.ndarray, bg: tuple[int, int, int]) -> list[tuple[tuple[int, int, int, int], tuple[int, int, int]]]:
+    """Tìm các ô màu (khối đặc, cùng cỡ) trong vùng chú giải bằng pixel, không cần OCR.
+
+    Args:
+        arr: Ảnh vùng chú giải.
+        bg: Màu nền.
+
+    Returns:
+        Danh sách (hộp xyxy, màu) theo thứ tự đọc.
+    """
+    blobs = []
+    for comp in connected_components(color_distance(arr, bg) > 50, min_area=36):
+        x, y, w, h = comp.bbox
+        if min(w, h) < 6 or not 0.6 <= w / h <= 3.5 or comp.area < 0.85 * w * h:
+            continue
+        pixels = arr[comp.mask]
+        rgb = _prefer_fill_color(pixels, bg, dominant_color(pixels, exclude=[bg]))
+        if rgb is not None:
+            blobs.append(((x, y, x + w, y + h), rgb))
+    if not blobs:
+        return []
+    size = lambda b: (b[0][2] - b[0][0], b[0][3] - b[0][1])
+    # nhóm cùng cỡ đông nhất (ô màu của một chú giải bằng nhau)
+    groups = [[o for o in blobs if all(abs(p - q) <= 0.25 * max(p, q) for p, q in zip(size(o), size(b)))] for b in blobs]
+    best = max(groups, key=len)
+    return [best[i] for i in _sort_reading_order([b for b, _ in best])]
+
+
+def _text_right_of(arr: np.ndarray, bg: tuple[int, int, int], marker: tuple[int, int, int, int],
+                   limit: int) -> tuple[int, int, int, int]:
+    """Khung phần chữ đứng sau một ô màu: đi sang phải tới `limit` hoặc tới khoảng trống rộng hơn 1,5 lần ô."""
+    _, y1, x2, y2 = marker
+    height = y2 - y1
+    columns = (color_distance(arr[y1:y2, x2 + 1:max(x2 + 2, limit)], bg) > 50).any(axis=0)
+    last, gap = 0, 0
+    for i, ink in enumerate(columns):
+        last, gap = (i + 1, 0) if ink else (last, gap + 1)
+        if gap > 1.5 * height and last:
+            break
+    return x2 + 1, y1, x2 + 1 + max(1, last), y2
+
+
+def _entries_by_swatch_order(
+    crop: Image.Image, terms: list[str], found: list[_LegendEntry]
+) -> list[_LegendEntry] | None:
+    """Gán tên chú giải cho ô màu theo thứ tự đọc, dùng khi OCR đọc hỏng chữ nhỏ sát ô màu ("Q1" thành "Bai").
+
+    Chỉ áp dụng khi số ô màu tìm được đúng bằng số tên và không mâu thuẫn với các mục OCR đã khớp (mục đã khớp phải
+    nằm đúng ô ở vị trí của tên đó).
+
+    Args:
+        crop: Ảnh vùng chú giải.
+        terms: Tên chú giải theo thứ tự trong metadata.
+        found: Mục đã khớp bằng OCR (tọa độ vùng cắt).
+
+    Returns:
+        Danh sách mục đủ mọi tên (tọa độ vùng cắt), hoặc None nếu không đủ điều kiện.
+    """
+    arr = to_rgb_array(crop)
+    bg = estimate_background_color(arr)
+    swatches = _swatch_boxes(arr, bg)
+    if len(swatches) != len(terms):
+        return None
+    for e in found:
+        if e.marker_bbox is None:
+            continue
+        cx, cy = (e.marker_bbox[0] + e.marker_bbox[2]) / 2, (e.marker_bbox[1] + e.marker_bbox[3]) / 2
+        for i, (b, _) in enumerate(swatches):
+            if b[0] <= cx <= b[2] and b[1] <= cy <= b[3] and terms[i] != e.text:
+                return None
+    entries = []
+    for i, (term, (marker, rgb)) in enumerate(zip(terms, swatches)):
+        same_row = [b[0] for b, _ in swatches if b[0] > marker[2] and b[1] < marker[3] and b[3] > marker[1]]
+        text_bbox = _text_right_of(arr, bg, marker, min(same_row) - 1 if same_row else arr.shape[1])
+        entries.append(_LegendEntry(text=term, text_bbox=text_bbox, marker_bbox=marker, rgb=rgb))
+    return entries
+
+
+def _legend_entries_in_layout(image: Image.Image, legend: Any) -> list[_LegendEntry]:
+    """Tìm mục chú giải, chỉ trong vùng chú giải của bố cục ngầm nếu có.
+
+    OCR trên vùng cắt có thể bỏ sót chữ mà OCR trên cả ảnh đọc được (vd mất "Gentle" trong "Gentle Breeze", khiến
+    không thấy ô màu). Có danh sách `legend` mà vùng cắt còn thiếu mục hoặc thiếu ô màu thì chạy thêm trên cả ảnh và
+    bổ sung theo từng mục: mục chưa có, hoặc mục chưa có ô màu mà cả ảnh tìm được ô ngay trong vùng chú giải.
+
+    Args:
+        image: Ảnh biểu đồ.
+        legend: Danh sách tên mục chú giải (tùy chọn).
+
+    Returns:
+        Danh sách `_LegendEntry` theo tọa độ `image`.
+    """
+    box = layout_box("legend", image, pad=LEGEND_CROP_PAD)
+    if box is None:
+        return _locate_legend_entries(image, legend)
+    x1, y1 = box[0], box[1]
+    entries = [_shift_entry(e, x1, y1) for e in _locate_legend_entries(image.crop(box), legend)]
+    terms = _legend_terms(legend)
+    if not terms or (len(entries) >= len(terms) and all(e.marker_bbox for e in entries)):
+        return entries
+    found = {e.text: e for e in entries}
+    for e in _locate_legend_entries(image, legend):
+        old = found.get(e.text)
+        cx, cy = (e.text_bbox[0] + e.text_bbox[2]) / 2, (e.text_bbox[1] + e.text_bbox[3]) / 2
+        inside = box[0] <= cx <= box[2] and box[1] <= cy <= box[3]
+        if old is None or (old.marker_bbox is None and e.marker_bbox is not None and inside):
+            found[e.text] = e
+    if any(t not in found or found[t].marker_bbox is None for t in terms):
+        region = image.crop(box)
+        local = [_shift_entry(e, -x1, -y1) for e in found.values()]
+        ordered = _entries_by_swatch_order(region, terms, local)
+        if ordered is not None:
+            unread = [t for t in terms if t not in found]
+            if unread:  # model đọc stdout: biết mục nào được gán theo thứ tự chứ không phải đọc được chữ
+                print(f"annotate_legend: OCR không đọc được {unread}; đã gán tên theo thứ tự ô màu. "
+                      "Kiểm lại trên labeled_legend.")
+            return [_shift_entry(e, x1, y1) for e in ordered]
+    merged = [found[t] for t in terms if t in found]
+    return _unique_by_position(sorted(merged, key=lambda e: e.marker_bbox is None))  # trùng chỗ: giữ mục có ô màu
 
 
 # =============================================================================
@@ -475,11 +769,15 @@ def get_marker_rgb(
 ) -> tuple[int, int, int]:
     """Lấy màu RGB trội của marker chú giải theo số thứ tự (từ labeled_legend) hoặc theo chữ.
 
+    Chỉ nhìn trong chú giải mà `annotate_legend` đã tìm (mapping rỗng thì báo lỗi, không tìm chữ trên cả ảnh).
+
     Args:
         image: Ảnh legend_image (khuyến nghị) hoặc ảnh biểu đồ gốc.
         bbox_mapping: Kết quả thứ ba của `annotate_legend`.
-        text_of_interest: Tên mục chú giải cần lấy màu (so khớp mờ).
-        label_of_interest: Số thứ tự mục trong `bbox_mapping` (ưu tiên hơn text_of_interest).
+        text_of_interest: Tên mục chú giải cần lấy màu. Khớp chính xác trước, chỉ nhận sai lệch nhỏ kiểu lỗi OCR
+            và không bao giờ khớp tên khác dãy số (`match_legend_label`); không chắc thì báo lỗi kèm các mục gần nhất.
+        label_of_interest: Số thứ tự mục trong `bbox_mapping`, bắt đầu từ 1 như trên labeled_legend (ưu tiên hơn
+            text_of_interest).
         distance_between_text_and_marker: Khoảng cách ước lượng (pixel) giữa marker và chữ,
             chỉ dùng khi chưa biết sẵn vị trí marker.
 
@@ -487,29 +785,26 @@ def get_marker_rgb(
         Bộ (R, G, B) màu marker.
 
     Raises:
-        ValueError: Nếu không xác định được mục chú giải hoặc không thấy pixel màu.
+        ValueError: Nếu mapping rỗng, không xác định được mục chú giải hoặc không thấy pixel màu.
     """
     image = ensure_pil(image)
     if not bbox_mapping:
-        # Không có chú giải đã đánh số: tìm trực tiếp chữ trên ảnh rồi lấy màu ký hiệu bên trái chữ
-        if not text_of_interest:
-            raise ValueError("bbox_mapping rỗng: annotate_legend không tìm thấy chú giải nào; hãy truyền text_of_interest.")
-        matches = find_text_boxes(image, text_of_interest, min_score=70)
-        if not matches:
-            raise ValueError(f"bbox_mapping rỗng và không tìm thấy chữ '{text_of_interest}' trên ảnh.")
-        bbox_mapping = {1: (matches[0].text, tuple(matches[0].bbox))}
-        label_of_interest = 1
+        raise ValueError("bbox_mapping rỗng: annotate_legend không tìm thấy mục chú giải nào nên không lấy được màu marker.")
     idx: int | None = None
     if label_of_interest is not None:
         if int(label_of_interest) not in bbox_mapping:
-            raise ValueError(f"label_of_interest={label_of_interest} không có trong bbox_mapping {list(bbox_mapping)}.")
+            raise ValueError(f"label_of_interest={label_of_interest} không có trong bbox_mapping {list(bbox_mapping)} "
+                             "(số thứ tự bắt đầu từ 1 như trên labeled_legend).")
         idx = int(label_of_interest)
     elif text_of_interest:
-        best = max(bbox_mapping.items(), key=lambda kv: fuzzy_score(text_of_interest, kv[1][0]))
-        if fuzzy_score(text_of_interest, best[1][0]) < 55:
-            names = [v[0] for v in bbox_mapping.values()]
-            raise ValueError(f"Không có mục chú giải nào khớp '{text_of_interest}'. Các mục: {names}")
-        idx = best[0]
+        keys = list(bbox_mapping)
+        names = [str(bbox_mapping[k][0]) for k in keys]
+        pick, ranked = match_legend_label(str(text_of_interest), names)
+        if pick is None:
+            near = ", ".join(f"#{keys[i]} '{names[i]}' ({s:.0f})" for i, s in ranked[:3])
+            raise ValueError(f"Không có mục chú giải khớp '{text_of_interest}'. Gần nhất: {near}. "
+                             "Gọi lại với label_of_interest=<số>.")
+        idx = keys[pick]
     if idx is None:
         raise ValueError("Cần truyền label_of_interest hoặc text_of_interest.")
 
@@ -524,7 +819,7 @@ def get_marker_rgb(
     if idx in markers:
         mx1, my1, mx2, my2 = markers[idx]
         patch = arr[max(0, my1 + dy): my2 + dy, max(0, mx1 + dx): mx2 + dx]
-        rgb = dominant_color(patch, exclude=[bg])
+        rgb = _prefer_fill_color(patch, bg, dominant_color(patch, exclude=[bg]))
         region = (mx1 + dx, my1 + dy, mx2 + dx, my2 + dy)
     else:
         x1, y1, _, y2 = bbox_mapping[idx][1]
@@ -536,6 +831,7 @@ def get_marker_rgb(
         rgb = dominant_color(patch, exclude=[bg, (255, 255, 255), (0, 0, 0)], exclude_tolerance=60)
         if rgb is None:
             rgb = dominant_color(patch, exclude=[bg])
+        rgb = _prefer_fill_color(patch, bg, rgb)
         region = (px1, y1, px2, y2)
     if rgb is None:
         raise ValueError(f"Không tìm thấy pixel màu của marker #{idx} ({bbox_mapping[idx][0]}).")
@@ -544,17 +840,25 @@ def get_marker_rgb(
     rx1, ry1, rx2, ry2 = region
     crop = image.crop((max(0, rx1 - 4), max(0, ry1 - 4), rx2 + 4, ry2 + 4))
     crop = crop.resize((max(40, crop.width * 4), max(40, crop.height * 4)), Image.NEAREST)
-    swatch = Image.new("RGB", (crop.width + 90, max(crop.height, 60)), (255, 255, 255))
+    # Hai dòng chú thích, ảnh đủ rộng cho cả hai dòng: số RGB không bị cắt mất
+    caption = f"Marker #{idx} '{bbox_mapping[idx][0]}'\nRGB: {tuple(int(c) for c in rgb)}"
+    font = get_font(13)
+    text_w = int(max(font.getlength(line) for line in caption.split("\n"))) + 12 if hasattr(font, "getlength") else 0
+    swatch = Image.new("RGB", (max(crop.width + 90, text_w), max(crop.height, 60)), (255, 255, 255))
     swatch.paste(crop, (0, 0))
     ImageDraw.Draw(swatch).rectangle([crop.width + 10, 5, crop.width + 80, 55], fill=tuple(rgb), outline=(0, 0, 0))
-    emit_visual(add_caption_banner(swatch, f"Marker #{idx} '{bbox_mapping[idx][0]}' RGB: {tuple(rgb)}", 13),
-                f"get_marker_rgb #{idx}")
+    emit_visual(add_caption_banner(swatch, caption, 13), f"get_marker_rgb #{idx}")
     return tuple(int(c) for c in rgb)
 
 
 # =============================================================================
 # 3. clean_chart_image
 # =============================================================================
+# Phần diện tích ảnh tối đa được phép tô; quá mức này coi là xóa nhầm (vd cả ảnh thành trắng) và giữ ảnh gốc.
+# Đo theo diện tích chứ không theo số pixel khác nền: biểu đồ đường thưa có chữ tiêu đề/chú giải chiếm quá nửa số pixel đó.
+_CLEAN_MAX_AREA = 0.5
+
+
 @chart_tool("universal")
 def clean_chart_image(
     image: Image.Image,
@@ -562,6 +866,10 @@ def clean_chart_image(
     legend: list[str] | set[str] | dict[str, Any] | str | None = None,
 ) -> Image.Image:
     """Che (tô màu nền) tiêu đề và chú giải để tránh nhiễu cho OCR, phân đoạn và đo diện tích.
+
+    Có bố cục ngầm (metadata có `title_bbox` / `legend_bbox`, xem src/tools/layout.py) thì tô thẳng cả hộp đó (bỏ luôn
+    khung, ô màu, mục OCR sót); thành phần không có hộp thì tìm bằng OCR như cũ. Nếu vùng cần tô chiếm quá
+    `_CLEAN_MAX_AREA` diện tích ảnh thì trả ảnh gốc và in cảnh báo (tránh trả về ảnh trắng).
 
     Args:
         image: Ảnh biểu đồ.
@@ -577,8 +885,21 @@ def clean_chart_image(
     bg = estimate_background_color(arr)
     draw = ImageDraw.Draw(cleaned)
     W, H = image.size
+    painted = np.zeros((H, W), dtype=bool)  # vùng đã tô, để chặn trường hợp tô gần hết ảnh
 
-    if title:
+    def paint(x1: float, y1: float, x2: float, y2: float) -> None:
+        xa, ya, xb, yb = max(0, int(x1)), max(0, int(y1)), min(W, int(round(x2))), min(H, int(round(y2)))
+        if xb > xa and yb > ya:
+            draw.rectangle([xa, ya, xb - 1, yb - 1], fill=bg)
+            painted[ya:yb, xa:xb] = True
+
+    title_box = layout_box("title", image, pad=(0.005, 0.005, 0.005, 0.005)) if title else None
+    legend_box = layout_box("legend", image, pad=(0.01, 0.005, 0.005, 0.005)) if legend else None
+    for box in (title_box, legend_box):
+        if box is not None:
+            paint(*box)
+
+    if title and title_box is None:
         title_lines = [t for t in str(title).split("\n") if t.strip()]
         for det in get_vision_registry().run_ocr(image, level="line"):
             in_title_zone = det.center[1] < 0.25 * H or det.center[1] > 0.9 * H
@@ -587,13 +908,19 @@ def clean_chart_image(
             score = max(fuzzy_score(det.text, t) for t in title_lines)
             if score >= 80:
                 x1, y1, x2, y2 = det.bbox
-                draw.rectangle([x1 - 3, y1 - 3, x2 + 3, y2 + 3], fill=bg)
+                paint(x1 - 3, y1 - 3, x2 + 4, y2 + 4)
 
-    if legend:
+    if legend and legend_box is None:
         for e in _locate_legend_entries(image, legend):
             parts = [e.text_bbox] + ([e.marker_bbox] if e.marker_bbox else [])
             x1, y1, x2, y2 = union_xyxy(parts)
-            draw.rectangle([x1 - 3, y1 - 3, x2 + 3, y2 + 3], fill=bg)
+            paint(x1 - 3, y1 - 3, x2 + 4, y2 + 4)
+
+    share = float(painted.mean()) if painted.size else 0.0
+    if share > _CLEAN_MAX_AREA:
+        print(f"clean_chart_image: vùng cần xóa chiếm {100 * share:.0f}% ảnh (quá {100 * _CLEAN_MAX_AREA:.0f}%), "
+              "nhiều khả năng xóa nhầm biểu đồ nên đã giữ nguyên ảnh gốc.")
+        return image.copy()
     return cleaned
 
 

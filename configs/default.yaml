@@ -63,7 +63,7 @@ agent:
   retry_chart_type: true
   metadata_image_max_side: null
   # Giới hạn token của JSON metadata và của mỗi lượt hỏi lại trục (chỉ là trần; JSON bị cắt thì mất thông tin)
-  metadata_max_tokens: 768
+  metadata_max_tokens: 1024           # 768 trước khi lượt đọc hỏi thêm title_bbox / legend_bbox
   repair_max_tokens: 512
   # Định nghĩa tool đưa vào prompt: "full" (toàn bộ N.1.2) hoặc "relevant" (chỉ tool hợp loại biểu đồ + universal)
   tool_definitions: full

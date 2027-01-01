@@ -15,6 +15,8 @@ Bổ sung của đồ án:
 - Hai lượt metadata (`two_step_metadata`): lượt 1 đọc tiêu đề/chú giải/trục, lượt 2 phân loại biểu đồ và ký hiệu số,
   kèm kết quả lượt 1 nếu lượt 1 đọc trọn vẹn.
 - JSON bị cắt (vd model lặp mốc trục đến hết token): giữ mọi khóa đã viết xong.
+- Hộp bao `title_bbox` / `legend_bbox` (lượt đọc của chế độ hai lượt, thang 0-1000): `parse_bbox` loại hộp sai định dạng,
+  đảo chiều hoặc chiếm hơn nửa ảnh. Tool annotate_legend / get_marker_rgb / clean_chart_image dùng ngầm qua executor.
 - Hỏi lại thông tin trục (`repair_axes`, opt-in): biểu đồ có hệ trục mà thiếu mốc hoặc trục tung phải đáng ngờ
   (luật ở src/agent/metadata_check.py) thì gọi thêm lượt ngắn chỉ hỏi các trục, tối đa `repair_rounds` vòng. Cột/đường/
   miền có trục phải thì lượt đó xét lại cả loại biểu đồ (combination hay bị đọc thành cột hoặc đường).
@@ -60,6 +62,11 @@ _LIST_KEYS = (
 # Khóa của từng lượt trong chế độ hai lượt; lượt này không được ghi đè khóa của lượt kia
 _TYPE_KEYS = ("chart_type_evidence", "chart_type", "annotation_type", "visual_description")
 _READ_KEYS = tuple(k for k in METADATA_DEFAULTS if k not in _TYPE_KEYS)
+# Hộp bao chỉ lượt đọc của chế độ hai lượt hỏi; prompt một lượt / tách lời gọi không có hai khóa này
+_BBOX_KEYS = ("title_bbox", "legend_bbox")
+_SINGLE_PASS_KEYS = tuple(k for k in METADATA_DEFAULTS if k not in _BBOX_KEYS)
+# Hộp chiếm quá tỉ lệ này của ảnh thì coi là hỏng (tô/cắt theo nó sẽ mất cả biểu đồ)
+_MAX_BBOX_AREA = 0.5
 _AXIS_KEYS = ("x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "x_axis_label", "y_axis_label",
               "right_y_axis_label", "has_right_y_axis", "has_bars", "has_lines", "bar_series", "line_series")
 
@@ -179,16 +186,52 @@ def _as_str_list(value: Any) -> list[str]:
     return [str(value)]
 
 
-def normalize_metadata(raw: dict[str, Any] | None) -> dict[str, Any]:
+def parse_bbox(value: Any) -> tuple[list[int] | None, str | None]:
+    """Đọc hộp bao [x1, y1, x2, y2] thang tương đối 0-1000 do model trả về.
+
+    Args:
+        value: list/tuple 4 số, chuỗi "[...]", dict có khóa `bbox_2d`/`bbox`, hoặc None.
+
+    Returns:
+        (hộp số nguyên đã kẹp vào 0-1000 hoặc None, lý do loại nếu model có ghi giá trị nhưng không dùng được).
+    """
+    if value is None or value == "" or (isinstance(value, str) and value.strip().lower() in ("null", "none")):
+        return None, None
+    if isinstance(value, dict):
+        value = value.get("bbox_2d", value.get("bbox"))
+    if isinstance(value, str):
+        value = re.findall(r"-?\d+(?:\.\d+)?", value)
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None, f"không phải 4 số: {str(value)[:60]}"
+    try:
+        nums = [float(v) for v in value]
+    except (TypeError, ValueError):
+        return None, f"không phải số: {str(value)[:60]}"
+    if any(v < -5 or v > 1005 for v in nums):
+        return None, f"ngoài thang 0-1000: {nums}"
+    x1, y1, x2, y2 = (int(round(min(1000.0, max(0.0, v)))) for v in nums)
+    if x1 >= x2 or y1 >= y2:
+        return None, f"hộp đảo chiều hoặc rỗng: {[x1, y1, x2, y2]}"
+    if (x2 - x1) * (y2 - y1) > _MAX_BBOX_AREA * 1000 * 1000:
+        return None, f"hộp chiếm hơn {int(_MAX_BBOX_AREA * 100)}% ảnh: {[x1, y1, x2, y2]}"
+    return [x1, y1, x2, y2], None
+
+
+def normalize_metadata(raw: dict[str, Any] | None, trace: TraceRecorder | None = None) -> dict[str, Any]:
     """Chuẩn hóa metadata do MLLM trả về.
 
     Args:
         raw: Dict thô (có thể None/thiếu khóa).
+        trace: Bộ ghi vết (ghi lý do khi loại một hộp bao).
 
     Returns:
-        Dict đầy đủ khóa của N.1.3 + `chart_type_canonical`, `chart_family`.
+        Dict đầy đủ khóa của N.1.3 + `title_bbox`/`legend_bbox` + `chart_type_canonical`, `chart_family`.
     """
     meta = {**METADATA_DEFAULTS, **(raw or {})}
+    for key in _BBOX_KEYS:
+        meta[key], reason = parse_bbox(meta.get(key))
+        if reason:
+            _note(trace, f"Bỏ {key}: {reason}.")
     for key in _LIST_KEYS:
         meta[key] = _as_str_list(meta.get(key))
     for key in ("chart_type_evidence", "chart_type", "title", "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label", "visual_description"):
@@ -300,7 +343,7 @@ class ChartOrchestrator:
             prompt_text = self.prompts.metadata_extraction
             if known is not None:  # lượt 2: đã biết loại và ký hiệu số, không bắt model ghi lại
                 prompt_text = self.prompts.metadata_given_class(known["chart_type"], known["annotation_type"])
-            parsed, json_ok, salvaged = self._metadata_call(img, prompt_text, "metadata", tuple(METADATA_DEFAULTS), trace)
+            parsed, json_ok, salvaged = self._metadata_call(img, prompt_text, "metadata", _SINGLE_PASS_KEYS, trace)
             if known is not None:  # hai giá trị của lượt 1 là nguồn chính; JSON lượt 2 chỉ bổ sung phần còn lại
                 parsed = {**parsed, **known}
                 _note(trace, "chart_type và annotation_type lấy từ lượt phân loại ngắn, ghi đè JSON này.")
@@ -318,7 +361,7 @@ class ChartOrchestrator:
                     parsed["chart_type"] = fixed
                 if disamb.get("evidence"):  # evidence và nhãn cùng đến từ lượt phân loại lại
                     parsed["chart_type_evidence"] = disamb["evidence"]
-        metadata = normalize_metadata(parsed)
+        metadata = normalize_metadata(parsed, trace)
         type_rule: dict[str, str] | None = None
         if USE_POSTPROCESS_RULES and is_misread_combination(metadata, self.lang):  # hai trục tung mà vẫn ghi loại cột
             type_rule = {"before": metadata["chart_type_canonical"], "after": "combination"}
@@ -399,7 +442,8 @@ class ChartOrchestrator:
                 _note(trace, f"has_right_y_axis = false: xóa {', '.join(dropped)} model vẫn ghi.")
         _note(trace, "Chèn dữ liệu này vào prompt lượt 2 (phân loại)." if read_ok else
               "KHÔNG chèn vào prompt lượt 2 vì JSON không nguyên vẹn (các khóa giữ được vẫn vào metadata).")
-        prompt = self.prompts.metadata_type(read if read_ok else None)
+        read_info = {k: v for k, v in read.items() if k not in _BBOX_KEYS}  # tọa độ không giúp phân loại, bỏ cho prompt gọn
+        prompt = self.prompts.metadata_type(read_info if read_ok else None)
         kind, kind_ok, kind_salvaged = self._metadata_call(img, prompt, "metadata", _TYPE_KEYS, trace, strict=True)
         info = {"two_step": True, "read_parse_ok": read_ok, "type_parse_ok": kind_ok}
         return {**read, **kind}, read_ok and kind_ok, sorted({*read_salvaged, *kind_salvaged}), info

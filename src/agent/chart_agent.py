@@ -53,6 +53,9 @@ from src.prompts import get_prompts
 from src.prompts.answer_parsing import parse_free_answer
 from src.prompts.icl_examples import icl_key_for
 
+# Khóa metadata không đưa vào prompt của agent (khóa nội bộ hoặc chỉ để tool dùng ngầm)
+_HIDDEN_METADATA_KEYS = ("chart_type_canonical", "chart_family", "chart_type_evidence", "title_bbox", "legend_bbox")
+
 
 @dataclass
 class ChartAgentConfig:
@@ -351,7 +354,8 @@ class ChartAgent:
                     icl_example=icl_key)
         user_prompt = self.prompts.agent_user_prompt(
             query=query,
-            metadata_json=json.dumps({k: v for k, v in metadata.items() if k not in ("chart_type_canonical", "chart_family", "chart_type_evidence")}, ensure_ascii=False, indent=1),
+            # Hộp bao tiêu đề/chú giải chỉ để tool dùng ngầm (src/tools/layout.py), model không cần đọc
+            metadata_json=json.dumps({k: v for k, v in metadata.items() if k not in _HIDDEN_METADATA_KEYS}, ensure_ascii=False, indent=1),
             chart_type=chart_type,
             toolset=self.toolset,
             tool_definitions=cfg.tool_definitions,

@@ -80,7 +80,7 @@ TOOL_DOCS: tuple[ToolDoc, ...] = (
         (("image (PIL.Image.Image)", "Legend image returned by annotate_legend (or the full chart)", "Ảnh chú giải trả về từ annotate_legend (hoặc cả biểu đồ)"),
          ("bbox_mapping (dict)", "Mapping returned by annotate_legend", "Ánh xạ trả về từ annotate_legend"),
          ("text_of_interest (str, optional)", "Legend text whose marker color should be retrieved", "Chữ của mục chú giải cần lấy màu"),
-         ("label_of_interest (int, optional)", "Label number in bbox_mapping", "Số nhãn trong bbox_mapping"),
+         ("label_of_interest (int, optional)", "Label number in bbox_mapping, starting from 1 as drawn on labeled_legend", "Số nhãn trong bbox_mapping, bắt đầu từ 1 như số ghi trên labeled_legend"),
          ("distance_between_text_and_marker (int)", "Approximate pixel distance between text and marker (default 5)", "Khoảng cách xấp xỉ (pixel) giữa chữ và ký hiệu (mặc định 5)")),
         "tuple[int, int, int]: The (R, G, B) color of the detected marker.",
         "tuple[int, int, int]: màu (R, G, B) của ký hiệu.",

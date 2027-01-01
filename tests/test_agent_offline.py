@@ -661,13 +661,14 @@ def test_two_step_truncated_read_keeps_finished_keys_and_is_not_forwarded() -> N
 
 
 def test_two_step_config_and_default_yaml() -> None:
-    """`agent.two_step_metadata` đi từ cấu hình vào orchestrator; default.yaml bật và giới hạn 768 token."""
+    """`agent.two_step_metadata` đi từ cấu hình vào orchestrator; default.yaml bật và giới hạn 1024 token
+    (lượt đọc hỏi thêm title_bbox / legend_bbox)."""
     from src.config import load_project_config
 
     agent = load_project_config()["agent"]
-    assert agent["two_step_metadata"] is True and agent["metadata_max_tokens"] == 768
+    assert agent["two_step_metadata"] is True and agent["metadata_max_tokens"] == 1024
     orch = ChartAgent(ScriptedMLLM([]), config=ChartAgentConfig.from_dict(agent)).orchestrator
-    assert orch.two_step_metadata is True and orch.metadata_max_tokens == 768
+    assert orch.two_step_metadata is True and orch.metadata_max_tokens == 1024
 
 
 def test_dual_axis_bar_becomes_combination() -> None:

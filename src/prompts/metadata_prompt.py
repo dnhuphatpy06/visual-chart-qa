@@ -19,6 +19,7 @@
   `USE_EVIDENCE_EXAMPLES` bật (mặc định TẮT).
 - `build_metadata_read_prompt` + `build_metadata_type_prompt`: chế độ HAI LƯỢT (`agent.two_step_metadata`): lượt 1 đọc
   chữ/số in trên ảnh, lượt 2 phân loại (evidence, chart_type, annotation_type, mô tả), có kèm kết quả lượt 1.
+  Lượt 1 hỏi thêm `title_bbox` / `legend_bbox` (thang 0-1000, `BBOX_LINE_*`); các chế độ khác không hỏi hai khóa này.
 - `METADATA_DEFAULTS`: giá trị mặc định khi model bỏ sót khóa.
 
 Usage:
@@ -343,6 +344,10 @@ METADATA_DEFAULTS: dict[str, Any] = {
     "radial_axis_tickers": [],
     "annotation_type": "unannotated",
     "visual_description": "",
+    # Hộp bao [x1, y1, x2, y2] thang tương đối 0-1000 (chỉ lượt đọc của chế độ hai lượt hỏi); tool dùng ngầm qua
+    # src/tools/layout.py. None = không có hoặc model không trả được hộp hợp lệ.
+    "title_bbox": None,
+    "legend_bbox": None,
 }
 
 QUESTION_TYPE_PROMPT_TEMPLATE_VI = """Phân loại câu hỏi sau về biểu đồ thành một trong hai loại:
@@ -678,6 +683,20 @@ def build_metadata_given_class_prompt(lang: str, chart_type: str, annotation_typ
 # ----------------------------------------------------------------------------------------------
 # Chế độ HAI LƯỢT (`agent.two_step_metadata`): lượt 1 đọc chữ/số in trên ảnh, lượt 2 phân loại biểu đồ
 # ----------------------------------------------------------------------------------------------
+# Hộp bao tiêu đề và vùng chú giải (chỉ lượt 1 hỏi). Thang tương đối 0-1000 là quy ước gốc của Qwen3-VL/Qwen3.5,
+# không phụ thuộc cỡ ảnh processor đưa vào model; Qwen2.5-VL vốn trả pixel tuyệt đối nên với model đó độ chính xác
+# chưa biết. Hộp chú giải phải ôm cả ô màu bên trái chữ (tool cắt theo hộp này rồi mới tìm ô màu).
+BBOX_LINE_VI = (
+    '- "title_bbox" và "legend_bbox": hộp bao [x1, y1, x2, y2] của tiêu đề và của TOÀN BỘ vùng chú giải (gồm cả các ô màu '
+    'bên trái chữ), tọa độ tương đối theo thang 0-1000: góc trên-trái ảnh là [0, 0], góc dưới-phải là [1000, 1000]. '
+    'Không có tiêu đề hoặc chú giải thì ghi null.'
+)
+BBOX_LINE_EN = (
+    '- "title_bbox" and "legend_bbox": bounding box [x1, y1, x2, y2] of the title and of the WHOLE legend area (including '
+    'the color markers left of the text), in relative coordinates on a 0-1000 scale: the top-left corner of the image is '
+    '[0, 0] and the bottom-right corner is [1000, 1000]. Use null if there is no title or legend.'
+)
+
 _READ_PROMPT_VI = """Hướng dẫn:
 Bạn là mô hình ngôn ngữ thị giác có nhiệm vụ đọc ảnh biểu đồ dữ liệu.
 Hãy ĐỌC các thông tin in trên ảnh và trả về MỘT đối tượng JSON với đúng các khóa dưới đây, không thêm khóa nào khác.
@@ -686,6 +705,7 @@ Hãy ĐỌC các thông tin in trên ảnh và trả về MỘT đối tượng 
 - "legend": danh sách chuỗi tên các mục chú giải (giữ nguyên chữ trên ảnh, không dùng dict), tối đa 15 mục.
 - "highlevel_legend_categories" và "finegrained_legend_subcategories": nếu chú giải có phân cấp, liệt kê cả hai cấp.
 - "legend_embedded": true nếu chú giải nằm trong vùng đồ thị; false nếu nằm ngoài.
+""" + BBOX_LINE_VI + """
 - "has_right_y_axis": true chỉ khi có trục tung phải theo đúng mô tả ở mục đọc trục bên dưới, ngược lại false.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": tên các trục (chuỗi, có thể rỗng).
 - "y_axis_tickers", "right_y_axis_tickers", "x_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Chỉ ghi "right_y_axis_tickers" khi thật sự có trục tung phải (xem mục đọc trục bên dưới).
@@ -702,6 +722,7 @@ Read the information printed on the image and return it as a JSON dictionary usi
 - "legend": List or dictionary of all legend entries.
 - "highlevel_legend_categories" and "finegrained_legend_subcategories": If the chart shows category hierarchy, list both, even if names overlap.
 - "legend_embedded": true if legend is within the chart; false if outside.
+""" + BBOX_LINE_EN + """
 - "has_right_y_axis": true only if there is a right vertical axis as described below, false otherwise.
 - "x_axis_label", "y_axis_label", "right_y_axis_label", "color_bar_label": Axis labels (strings). May be empty.
 - "y_axis_tickers", "right_y_axis_tickers", "x_axis_tickers", "color_bar_tickers", "radial_axis_tickers": Tick values (List, at most 20 each). May be empty.

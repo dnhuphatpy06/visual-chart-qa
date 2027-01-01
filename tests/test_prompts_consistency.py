@@ -131,7 +131,7 @@ def test_vi_chart_type_labels_are_canonical_and_shared() -> None:
     """Nhãn trong prompt VI chính là khóa chuẩn; prompt metadata và prompt gọi lại chart_type dùng cùng nhãn."""
     from src.prompts.chart_types import CHART_TYPES, canonicalize_chart_type, chart_family
     from src.prompts.metadata_prompt import (CHART_TYPE_LABELS_VI, CHART_TYPE_OTHER_LABEL_VI, METADATA_DEFAULTS,
-                                             build_chart_type_prompt, build_metadata_prompt)
+                                             build_chart_type_prompt, build_metadata_prompt, build_metadata_read_prompt)
 
     keys = [key for key, _cue in CHART_TYPE_LABELS_VI]
     assert len(set(keys)) == len(keys)
@@ -155,8 +155,13 @@ def test_vi_chart_type_labels_are_canonical_and_shared() -> None:
         line = f"- {key}: {cue}"
         assert line in p1 and line in retry, key
     assert "ưu tiên dùng một trong các tên" not in p1  # danh sách tên cũ không còn song song với nhãn mới
+    bbox_keys = ("title_bbox", "legend_bbox")  # chỉ lượt đọc của chế độ hai lượt hỏi hộp bao
     for key in METADATA_DEFAULTS:  # đổi dòng chart_type/legend không được làm mất khóa nào của N.1.3
-        assert f'"{key}"' in p1, key
+        if key not in bbox_keys:
+            assert f'"{key}"' in p1, key
+    for lang in ("vi", "en"):
+        read = build_metadata_read_prompt(lang)
+        assert all(f'"{key}"' in read for key in bbox_keys) and "0-1000" in read, lang
     assert p1.rstrip().endswith("Chỉ xuất đối tượng JSON.")
     # thứ tự mô tả khóa giống bản EN; quy trình phân loại vẫn đọc trục trước
     def key_order(text: str) -> list[str]:
