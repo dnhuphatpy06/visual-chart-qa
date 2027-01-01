@@ -5,7 +5,7 @@ Nhóm hàm:
 - Màu sắc: `estimate_background_color`, `color_mask`, `foreground_mask`, `dominant_color`.
 - Thành phần liên thông và hình học: `connected_components`, `mask_iou`, `bbox_from_mask`,
   `rectangularity`.
-- Vẽ chú thích phục vụ tự kiểm chứng trực quan: `get_font`, `draw_label`, `overlay_mask`,
+- Vẽ chú thích phục vụ tự kiểm chứng trực quan: `get_font`, `draw_label`, `highlight_mask`,
   `add_caption_banner`.
 
 Usage:
@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -344,6 +345,20 @@ def union_xyxy(boxes: list[tuple[int, int, int, int]]) -> tuple[int, int, int, i
     )
 
 
+def _bundled_fonts() -> list[str]:
+    """Đường dẫn font DejaVu đi kèm matplotlib (đủ dấu tiếng Việt, dùng khi hệ thống không cài font).
+
+    Returns:
+        Danh sách đường dẫn; rỗng nếu không có matplotlib.
+    """
+    try:
+        import matplotlib
+    except ImportError:
+        return []
+    folder = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
+    return [str(folder / name) for name in ("DejaVuSans-Bold.ttf", "DejaVuSans.ttf")]
+
+
 @lru_cache(maxsize=16)
 def get_font(size: int = 14) -> ImageFont.ImageFont:
     """Lấy font TrueType (DejaVu nếu có) cỡ `size`, lùi về font mặc định của Pillow.
@@ -354,11 +369,12 @@ def get_font(size: int = 14) -> ImageFont.ImageFont:
     Returns:
         Đối tượng font của Pillow.
     """
-    for name in ("DejaVuSans-Bold.ttf", "DejaVuSans.ttf", "arial.ttf", "Arial.ttf"):
+    for name in ("DejaVuSans-Bold.ttf", "DejaVuSans.ttf", "arial.ttf", "Arial.ttf", *_bundled_fonts()):
         try:
             return ImageFont.truetype(name, size)
         except OSError:
             continue
+    # Font mặc định của Pillow không có dấu tiếng Việt (chữ thành ô vuông): chỉ là đường lùi cuối cùng
     try:
         return ImageFont.load_default(size=size)  # Pillow >= 10.1
     except TypeError:
@@ -391,32 +407,37 @@ def draw_label(
         draw.text((x, y), text, font=font, fill=fill)
 
 
-def overlay_mask(
-    image: Image.Image,
-    mask: np.ndarray,
-    color: tuple[int, int, int] = (255, 0, 0),
-    alpha: float = 0.45,
-    dim_rest: float = 0.0,
-) -> Image.Image:
-    """Tô màu bán trong suốt lên vùng mặt nạ để làm nổi bật kết quả công cụ.
+HIGHLIGHT_NOTE = "Selected = original color with black outline; everything else is faded."
+
+
+def highlight_mask(image: Image.Image, mask: np.ndarray, dim_rest: float = 0.65, width: int = 3) -> Image.Image:
+    """Làm nổi vùng công cụ đã chọn mà KHÔNG đổi màu của nó: viền đen bên ngoài, phần còn lại làm nhạt.
+
+    Tô màu đè lên vùng chọn khiến model nhìn dải xám thành dải đỏ và tưởng công cụ chọn nhầm. Mảnh vụn nhỏ hơn
+    1% mảng lớn nhất (pixel khử răng cưa của chữ, vạch giữa hai dải) không được làm nổi, nếu không viền đen
+    sẽ phủ kín chữ.
 
     Args:
         image: Ảnh gốc.
         mask: Mặt nạ bool cùng kích thước ảnh.
-        color: Màu tô.
-        alpha: Độ đậm lớp tô (0-1).
-        dim_rest: Mức làm nhạt phần ngoài mặt nạ (0 = giữ nguyên, 0.6 = nhạt nhiều).
+        dim_rest: Mức làm nhạt phần ngoài mặt nạ (0-1).
+        width: Bề dày viền (pixel), vẽ NGOÀI vùng chọn để không che nét mảnh.
 
     Returns:
-        Ảnh PIL mới đã tô.
+        Ảnh PIL mới.
     """
-    arr = to_rgb_array(image).astype(np.float32)
-    out = arr.copy()
-    if dim_rest > 0:
-        out[~mask] = out[~mask] * (1 - dim_rest) + 255.0 * dim_rest
-    tint = np.array(color, dtype=np.float32)
-    out[mask] = out[mask] * (1 - alpha) + tint * alpha
-    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+    arr = to_rgb_array(image)
+    mask = np.asarray(mask, dtype=bool)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    if n > 1:
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        mask = np.isin(labels, 1 + np.flatnonzero(areas >= min(areas.max(), max(30, 0.01 * areas.max()))))
+    out = arr.astype(np.float32)
+    out[~mask] = out[~mask] * (1 - dim_rest) + 255.0 * dim_rest
+    out = np.clip(out, 0, 255).astype(np.uint8)
+    grown = cv2.dilate(mask.astype(np.uint8), np.ones((2 * width + 1, 2 * width + 1), np.uint8)).astype(bool)
+    out[grown & ~mask] = 0
+    return Image.fromarray(out)
 
 
 def add_caption_banner(image: Image.Image, text: str, size: int = 16) -> Image.Image:

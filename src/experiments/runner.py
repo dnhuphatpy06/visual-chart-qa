@@ -54,7 +54,8 @@ class _StallWatch:
 
     Chỉ chẩn đoán, không ngắt mẫu. Chạy bằng luồng timer nên vẫn in được khi luồng chính kẹt trong
     `model.generate` / I/O (các lệnh gọi này nhả GIL). Stack lấy bằng `sys._current_frames` (không cần
-    `fileno` của stderr như faulthandler, vốn không có trong notebook Kaggle) và in ra stdout.
+    `fileno` của stderr như faulthandler, vốn không có trong notebook Kaggle) và in ra stdout GỐC lúc khởi tạo:
+    executor chuyển hướng `sys.stdout` khi chạy code agent, in vào đó thì cảnh báo lọt vào observation.
     Lặp lại sau mỗi `after` giây đến khi `stop()`.
     """
 
@@ -67,6 +68,7 @@ class _StallWatch:
         """
         self.sample_id = sample_id
         self.after = after
+        self._out = sys.stdout
         self._t0 = time.time()
         self._timer: threading.Timer | None = None
         self._stopped = False
@@ -86,7 +88,7 @@ class _StallWatch:
         head = f"[stall] {self.sample_id} đã chạy {time.time() - self._t0:.0f}s chưa xong; stack luồng chính (12 khung cuối):"
         frame = sys._current_frames().get(threading.main_thread().ident)
         stack = "".join(traceback.format_stack(frame)[-12:]) if frame is not None else "(không lấy được stack)\n"
-        print(head + "\n" + stack, flush=True)
+        print(head + "\n" + stack, file=self._out, flush=True)
         if not self._stopped:
             self._arm()
 

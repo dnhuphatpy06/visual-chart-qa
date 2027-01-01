@@ -41,6 +41,7 @@ Additional instructions:
 • The chart image is stored in `chart_image` and the extracted chart metadata in the dict `metadata`.
 • Tools display intermediate images (highlighted bars, segments, axis ticks, legend markers). Inspect them to verify that the tool picked the right element before using its numeric output (visual self-verification). If it did not, adjust the parameters or use another tool.
 • Give the final answer as a single number, word or short phrase, without units unless the question asks for them.
+• For a numeric answer computed from tool outputs, keep the computed value with its decimals; never round it to an integer.
 • Keep each turn short: THOUGHT in at most 2 sentences, and no comments inside the code.
 
 Reading tool outputs:
@@ -72,6 +73,7 @@ Hướng dẫn bổ sung:
 • Câu hỏi có thể bằng tiếng Việt nhưng chữ trên biểu đồ có thể bằng tiếng Anh: khi gọi tool hãy dùng ĐÚNG chữ hiển thị trên ảnh (nhãn trục, chú giải).
 • Các tool hiển thị ảnh trung gian (cột/đoạn được tô, mốc trục, ký hiệu chú giải). Hãy quan sát để kiểm chứng tool đã chọn đúng phần tử trước khi dùng kết quả số (tự kiểm chứng trực quan). Nếu sai, đổi tham số hoặc dùng tool khác.
 • Đáp án cuối là một con số, một từ hoặc cụm từ ngắn, không kèm đơn vị trừ khi câu hỏi yêu cầu.
+• Đáp án số tính từ kết quả tool: giữ nguyên số tính được kèm phần thập phân, không làm tròn thành số nguyên.
 • Mỗi lượt viết ngắn: THOUGHT tối đa 2 câu, code không viết chú thích.
 
 Đọc kết quả tool:

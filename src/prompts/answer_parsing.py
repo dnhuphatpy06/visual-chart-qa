@@ -6,7 +6,8 @@ Các giao thức đầu ra được hỗ trợ:
 - ReAct (N.2.3): "Thought: ... Action: ... Final Answer: ...".
 
 Quy tắc an toàn:
-- Bỏ khối code trước khi tìm đáp án (tránh bắt nhầm `print("ANSWER: ...")`).
+- Bỏ khối code trước khi tìm đáp án (tránh bắt nhầm `print("ANSWER: ...")`). Riêng khối code CHỈ in đáp án
+  viết sẵn thì `extract_printed_answer` nhận làm đáp án cuối.
 - Bỏ qua đáp án giữ chỗ như "<your answer>", "{answer here}".
 - Lấy lần xuất hiện CUỐI CÙNG của đáp án.
 
@@ -91,6 +92,35 @@ def extract_final_answer(text: str | None) -> str | None:
             if ans and not _PLACEHOLDER_RE.match(ans):
                 return ans
     return None
+
+
+def extract_printed_answer(code: str | None) -> str | None:
+    """Đáp án mà model in ra TỪ TRONG khối code, vd `print("ANSWER: 16")` rồi `TERMINATE`.
+
+    Chỉ nhận khi cả khối không làm gì khác ngoài in các chuỗi viết sẵn (và dòng `TERMINATE`): code có tính
+    toán hay gọi tool thì model chưa thấy kết quả, phải chạy code trước.
+
+    Args:
+        code: Mã trong khối code của phản hồi.
+
+    Returns:
+        Đáp án hoặc None.
+    """
+    try:
+        body = ast.parse(code or "").body
+    except SyntaxError:
+        return None
+    printed: list[str] = []
+    for node in body:
+        value = node.value if isinstance(node, ast.Expr) else None
+        if isinstance(value, ast.Name) and value.id == "TERMINATE":
+            continue
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "print"
+                and not value.keywords
+                and all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in value.args)):
+            return None
+        printed.append(" ".join(a.value for a in value.args))
+    return extract_final_answer("\n".join(printed))
 
 
 def detect_fallback(text: str | None) -> str | None:

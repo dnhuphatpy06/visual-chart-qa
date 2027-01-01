@@ -33,6 +33,7 @@ from src.mllm.base import BaseMLLM, MultimodalMessage
 from src.prompts.answer_parsing import (
     detect_fallback,
     extract_final_answer,
+    extract_printed_answer,
     extract_python_code,
     extract_thought,
     has_terminate,
@@ -205,7 +206,8 @@ class ReActLoop:
     def _decide(self, reply: str, cut: bool = False) -> tuple[str | None, str | None, str | None]:
         """Phân tích phản hồi: (fallback_reason, final_answer, code).
 
-        Chỉ xét FALLBACK/ANSWER nằm TRƯỚC khối code (phần sau code là model tự bịa).
+        Chỉ xét FALLBACK/ANSWER nằm TRƯỚC khối code (phần sau code là model tự bịa). Ngoại lệ: khối code chỉ
+        gồm `print("ANSWER: ...")` được coi là đáp án cuối.
 
         Args:
             reply: Phản hồi đã cắt sau khối code đầu tiên.
@@ -222,6 +224,8 @@ class ReActLoop:
         # Không có code: chấp nhận đáp án dù thiếu TERMINATE (model nhỏ hay quên).
         if answer is not None and code and self.protocol.require_terminate and not has_terminate(prefix):
             answer = None
+        if answer is None and code and not cut:
+            answer = extract_printed_answer(code)
         return fallback, answer, code
 
     def run(self, messages: list[MultimodalMessage]) -> LoopResult:

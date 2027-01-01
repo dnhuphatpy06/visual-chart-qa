@@ -34,6 +34,7 @@ Usage:
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,6 +43,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from src.tools.image_utils import (
+    HIGHLIGHT_NOTE,
     add_caption_banner,
     color_distance,
     color_mask,
@@ -50,8 +52,8 @@ from src.tools.image_utils import (
     ensure_pil,
     estimate_background_color,
     foreground_mask,
+    highlight_mask,
     is_grayish,
-    overlay_mask,
     rectangularity,
     to_rgb_array,
 )
@@ -72,6 +74,73 @@ Box = tuple[int, int, int, int]  # (x, y, w, h)
 # =============================================================================
 # Hàm phụ trợ
 # =============================================================================
+_MONTH_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[/\-]\s*(\d{4}|\d{2})(?!\d)")
+
+
+def _month_index(month: str, year: str) -> int | None:
+    """Số thứ tự tháng tính liên tục qua các năm; None nếu tháng không hợp lệ.
+
+    Args:
+        month: Chuỗi tháng ("02").
+        year: Chuỗi năm 2 hoặc 4 chữ số ("23", "2023").
+
+    Returns:
+        year * 12 + (month - 1), năm 2 chữ số hiểu là 20xx.
+    """
+    m, y = int(month), int(year)
+    if not 1 <= m <= 12:
+        return None
+    return (y + 2000 if y < 100 else y) * 12 + m - 1
+
+
+def _interpolate_month_tick(image: Image.Image, label: str, axis: str, region: tuple[int, int, int, int]) -> float | None:
+    """Vị trí của một mốc tháng không in trên trục (trục chỉ ghi cách tháng), suy từ các nhãn tháng đọc được.
+
+    Khớp đường thẳng "số thứ tự tháng -> pixel" (bền với vài nhãn OCR đọc sai); chỉ ngoại suy tối đa một
+    khoảng cách nhãn.
+
+    Args:
+        image: Ảnh biểu đồ.
+        label: Nhãn cần tìm, dạng mm/yy hoặc mm/yyyy.
+        axis: "x" hoặc "y".
+        region: Dải sát trục (x1, y1, x2, y2) để lấy nhãn.
+
+    Returns:
+        Tọa độ dọc theo trục, hoặc None nếu nhãn không phải tháng hay không đủ căn cứ.
+    """
+    wanted = _MONTH_RE.fullmatch(label.strip())
+    target = _month_index(*wanted.groups()) if wanted else None
+    if target is None:
+        return None
+    ticks: dict[int, float] = {}
+    for det in get_vision_registry().run_ocr(image, level="word"):
+        x1, y1, x2, y2 = det.bbox
+        cx, cy = det.center
+        if not (region[0] <= cx <= region[2] and region[1] <= cy <= region[3]):
+            continue
+        for m in _MONTH_RE.finditer(det.text):  # một hộp OCR có thể gộp nhiều nhãn
+            index = _month_index(*m.groups())
+            if index is not None:
+                frac = (m.start() + m.end()) / 2.0 / len(det.text)
+                ticks[index] = x1 + (x2 - x1) * frac if axis == "x" else cy
+    if len(ticks) < 2:
+        return None
+    idx = np.array(sorted(ticks), dtype=float)
+    pos = np.array([ticks[int(i)] for i in idx], dtype=float)
+    slope = float(np.median([(pos[j] - pos[i]) / (idx[j] - idx[i]) for i in range(len(idx)) for j in range(i + 1, len(idx))]))
+    if abs(slope) < 1:
+        return None
+    inliers = np.abs(pos - (slope * idx + np.median(pos - slope * idx))) <= 0.4 * abs(slope)
+    if inliers.sum() < max(2, 0.7 * len(idx)):
+        return None
+    slope, offset = np.polyfit(idx[inliers], pos[inliers], 1)
+    step = float(np.median(np.diff(idx[inliers])))
+    if not idx[inliers][0] - step <= target <= idx[inliers][-1] + step:
+        return None
+    position = float(slope * target + offset)
+    return position if 0 <= position < (image.width if axis == "x" else image.height) else None
+
+
 def _locate_ticker(
     image: Image.Image,
     ticker_label: str,
@@ -81,7 +150,9 @@ def _locate_ticker(
     """Định vị một nhãn trục (ví dụ "2020", "Q3", "Region C") trên ảnh.
 
     Thứ tự thử: (1) OCR + so khớp mờ trong dải sát trục; (2) OCR toàn ảnh với ngưỡng chặt hơn;
-    (3) nếu nhãn là số: định vị trục bằng `axis_localizer` rồi nội suy ngược giá trị -> pixel.
+    (3) nếu nhãn là tháng (mm/yy) không in trên trục: nội suy vị trí từ các nhãn tháng khác;
+    (4) nếu nhãn là số: định vị trục bằng `axis_localizer` rồi nội suy ngược giá trị -> pixel.
+    Ở (1) và (2), chữ khớp mờ phải chứa đúng dãy chữ số của nhãn ("02/23" không được nhận "01/23").
 
     Args:
         image: Ảnh biểu đồ.
@@ -98,12 +169,18 @@ def _locate_ticker(
     w, h = image.size
     t = max(axis_threshold, 0.3)
     region = (0, int(h * (1 - t)), w, h) if axis == "x" else (0, 0, int(w * max(t, 0.35)), h)
-    matches = find_text_boxes(image, str(ticker_label), region=region, min_score=80)
-    if not matches:
-        matches = find_text_boxes(image, str(ticker_label), region=None, min_score=88)
-    if matches:
-        best = matches[0]
-        return (best.center[0] if axis == "x" else best.center[1]), best.bbox, "ocr"
+    digits = "".join(re.findall(r"\d+", str(ticker_label)))
+    matches: list = []
+    for area, min_score in ((region, 80), (None, 88)):
+        matches = [m for m in find_text_boxes(image, str(ticker_label), region=area, min_score=min_score)
+                   if digits in "".join(re.findall(r"\d+", m.text))]
+        if matches:
+            best = matches[0]
+            return (best.center[0] if axis == "x" else best.center[1]), best.bbox, "ocr"
+
+    position = _interpolate_month_tick(image, str(ticker_label), axis, region)
+    if position is not None:
+        return position, None, "month_interpolation"
 
     value = parse_tick_value(str(ticker_label))
     if value is not None:
@@ -322,17 +399,17 @@ def compute_segment_area(
     if measure == "discrete-dots":
         comps = connected_components(sel, min_area=3)
         value = len(comps)
-        vis = overlay_mask(image, sel, (255, 60, 60), 0.6, dim_rest=0.5)
+        vis = highlight_mask(image, sel)
         draw = ImageDraw.Draw(vis)
         for c in comps:
             x, y, w, h = c.bbox
-            draw.rectangle([x, y, x + w, y + h], outline=(255, 0, 0), width=1)
+            draw.rectangle([x, y, x + w, y + h], outline=(0, 0, 0), width=1)
         label = f"{value} dots"
     else:
         value = int(sel.sum())
-        vis = overlay_mask(image, sel, (255, 60, 60), 0.55, dim_rest=0.5)
+        vis = highlight_mask(image, sel)
         label = f"{value} pixels"
-    return add_caption_banner(vis, f"compute_segment_area [{what}]: {label}", 14), value
+    return add_caption_banner(vis, f"compute_segment_area [{what}]: {label}\n{HIGHLIGHT_NOTE}", 14), value
 
 
 # =============================================================================
@@ -957,11 +1034,11 @@ def get_edgepoints(
     if ticker_label is None:
         comps = connected_components(target, min_area=max(3, int(0.000005 * h * w)))
         pts = sorted((int(round(c.centroid[0])), int(round(c.centroid[1]))) for c in comps)
-        vis = overlay_mask(image, target, (255, 0, 0), 0.5, dim_rest=0.5)
+        vis = highlight_mask(image, target)
         draw = ImageDraw.Draw(vis)
         for (px, py) in pts[:200]:
             draw.ellipse([px - 5, py - 5, px + 5, py + 5], outline=(0, 90, 255), width=2)
-        emit_visual(add_caption_banner(vis, f"get_edgepoints ({desc}): {len(pts)} element centers {pts[:12]}", 13),
+        emit_visual(add_caption_banner(vis, f"get_edgepoints ({desc}): {len(pts)} element centers {pts[:12]}\n{HIGHLIGHT_NOTE}", 13),
                     "get_edgepoints")
         return pts
 
@@ -1009,7 +1086,7 @@ def get_edgepoints(
         lo, hi = max(_join_runs(found, gap), key=lambda r: r[1] - r[0])
         points = [(used, lo), (used, hi)] if vertical else [(lo, used), (hi, used)]
 
-    vis = overlay_mask(image, target, (255, 0, 0), 0.45, dim_rest=0.4)
+    vis = highlight_mask(image, target)
     draw = ImageDraw.Draw(vis)
     if vertical:
         draw.line([(used, 0), (used, h)], fill=(0, 170, 0), width=1)
@@ -1020,7 +1097,7 @@ def get_edgepoints(
     for (px, py) in points:
         draw.ellipse([px - 6, py - 6, px + 6, py + 6], outline=(0, 0, 255), width=3)
     emit_visual(
-        add_caption_banner(vis, f"get_edgepoints ({desc}) at '{ticker_label}' ({how}): {points}", 13),
+        add_caption_banner(vis, f"get_edgepoints ({desc}) at '{ticker_label}' ({how}): {points}\n{HIGHLIGHT_NOTE}", 13),
         "get_edgepoints",
     )
     result = [(int(px), int(py)) for px, py in points]
@@ -1148,10 +1225,8 @@ def get_radial(
     contours, _ = cv2.findContours(chosen.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     contour = max(contours, key=cv2.contourArea)
     bbox = tuple(int(v) for v in cv2.boundingRect(contour))
-    vis = overlay_mask(image, chosen, (255, 0, 0), 0.5, dim_rest=0.4)
-    canvas = np.array(vis)
-    cv2.drawContours(canvas, [contour], -1, (0, 0, 255), 2)
-    emit_visual(add_caption_banner(Image.fromarray(canvas), f"get_radial ({method}): bbox={bbox}", 13), "get_radial")
+    vis = highlight_mask(image, chosen)
+    emit_visual(add_caption_banner(vis, f"get_radial ({method}): bbox={bbox}\n{HIGHLIGHT_NOTE}", 13), "get_radial")
     return RadialSegment(bbox=bbox, contour=contour, mask=chosen)
 
 

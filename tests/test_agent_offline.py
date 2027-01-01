@@ -195,6 +195,14 @@ def test_stall_watch_warns_repeatedly_then_stops() -> None:
     assert "test_stall_watch_warns_repeatedly_then_stops" in out.getvalue()  # stack của luồng chính (đang ngủ trong test)
     assert "mau_tat" not in out.getvalue()
 
+    first, captured = io.StringIO(), io.StringIO()  # executor chuyển hướng stdout SAU khi đã đếm giờ
+    with contextlib.redirect_stdout(first):
+        w = _StallWatch("mau_trong_exec", 0.05)
+    with contextlib.redirect_stdout(captured):
+        time.sleep(0.2)
+        w.stop()
+    assert "[stall] mau_trong_exec" in first.getvalue() and "[stall]" not in captured.getvalue()
+
 
 def _split_orch(replies: list[str]):
     """Orchestrator bật tách lời gọi + MLLM giả."""
