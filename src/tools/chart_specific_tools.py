@@ -62,6 +62,7 @@ from src.tools.image_utils import (
     to_rgb_array,
 )
 from src.tools.layout import layout_box, layout_tickers
+from src.tools.line_trace import LinePoints, LineTrace, line_ink, trace_line
 from src.tools.models_loader import get_vision_registry
 from src.tools.text_utils import compact_label, fuzzy_score, looks_like_year, parse_tick_value
 from src.tools.tracing import chart_tool, emit_visual
@@ -1325,6 +1326,65 @@ def _typical_thickness(target: np.ndarray, vertical: bool, gap: int) -> float:
     return float(np.median(lengths)) if lengths else 0.0
 
 
+def _without_layout_boxes(image: Image.Image, target: np.ndarray) -> np.ndarray:
+    """Bỏ vùng tiêu đề và chú giải (bố cục ngầm) khỏi mặt nạ chuỗi: ô màu, chữ ở đó không phải dữ liệu.
+
+    Trả mặt nạ gốc nếu bỏ xong không còn gì (hộp trích sai).
+    """
+    out = target.copy()
+    # Hộp tiêu đề thường không gồm nét gạch chân ngay dưới chữ nên nới đáy rộng hơn
+    for name, pad in (("title", (0.005, 0.005, 0.005, 0.025)), ("legend", (0.005, 0.005, 0.005, 0.005))):
+        box = layout_box(name, image, pad=pad)
+        if box is not None:
+            out[box[1]:box[3], box[0]:box[2]] = False
+    return out if out.any() else target
+
+
+def _line_visual(image: Image.Image, target: np.ndarray, trace: LineTrace, vertical: bool) -> Image.Image:
+    """Làm nổi màu chuỗi và vẽ đường đã dò (xanh lá đậm) để model tự kiểm."""
+    vis = highlight_mask(image, target)
+    draw = ImageDraw.Draw(vis)
+    previous = None
+    for x in sorted(trace.columns):
+        y = trace.point_at(x)[0]
+        here = (x, y) if vertical else (y, x)
+        if previous is not None:
+            draw.line([previous, here], fill=(0, 120, 60), width=2)
+        previous = here
+    return vis
+
+
+def _line_points(image: Image.Image, target: np.ndarray, trace: LineTrace, vertical: bool, desc: str) -> LinePoints:
+    """Các điểm dọc theo đường đã dò, kèm ảnh đánh dấu đầu, cuối, cao nhất, thấp nhất."""
+    def xy(x: int, y: float) -> tuple[int, int]:
+        return (int(x), int(round(y))) if vertical else (int(round(y)), int(x))
+
+    points = [xy(x, y) for x, y in trace.sample()]
+    start, end = xy(trace.first_x, trace.point_at(trace.first_x)[0]), xy(trace.last_x, trace.point_at(trace.last_x)[0])
+    top, bottom = xy(*trace.highest()), xy(*trace.lowest())
+    if not vertical:
+        top, bottom = bottom, top  # trục giá trị nằm ngang: giá trị cao ở bên phải
+    keys = {"đầu": start, "cuối": end, "CAO NHẤT": top, "THẤP NHẤT": bottom}
+    note = ""
+    if trace.other_segment:
+        note = (f". CHÚ Ý: còn đoạn cùng màu ở {'x' if vertical else 'y'}={trace.other_segment[0]}.."
+                f"{trace.other_segment[1]} không nối được (đường bị che/đứt, hoặc là chữ cùng màu)")
+
+    vis = _line_visual(image, target, trace, vertical)
+    draw = ImageDraw.Draw(vis)
+    for px, py in points:
+        draw.ellipse([px - 3, py - 3, px + 3, py + 3], outline=(0, 0, 0), width=1)
+    for name, color in (("CAO NHẤT", (255, 0, 255)), ("THẤP NHẤT", (0, 90, 255))):
+        px, py = keys[name]
+        draw.ellipse([px - 9, py - 9, px + 9, py + 9], outline=color, width=3)
+    caption = (f"get_edgepoints ({desc}): traced line (dark green), {len(points)} points\n"
+               f"magenta = highest {keys['CAO NHẤT']}, blue = lowest {keys['THẤP NHẤT']}{note}")
+    emit_visual(add_caption_banner(vis, caption, 13), "get_edgepoints")
+    if note:
+        print("get_edgepoints" + note[1:])
+    return LinePoints(points, keys, note)
+
+
 class EdgePoints(list):
     """Hai điểm biên của `get_edgepoints`: list bình thường, nhưng in ra có nhãn biên.
 
@@ -1375,14 +1435,16 @@ def get_edgepoints(
         mask_labels_of_interest: Số nhãn mask của chuỗi.
         chart_orientation: "vertical" (quét dọc tại nhãn trục x) hoặc "horizontal" (quét ngang tại
             nhãn trục y).
-        lineplot_get_dot: True với biểu đồ đường (trả về 1 điểm giữa nét vẽ); False với biểu đồ vùng
-            (trả về 2 điểm biên). Bị bỏ qua nếu chuỗi là vùng tô dày (không phải nét đường).
+        lineplot_get_dot: True với biểu đồ đường (dò đường theo tính liền mạch, trả điểm giữa nét vẽ); False với biểu
+            đồ vùng (trả về 2 điểm biên). Bị bỏ qua nếu chuỗi là vùng tô dày (không phải nét đường).
         axis_threshold: Tỉ lệ ảnh quét tìm nhãn trục.
 
     Returns:
         - Có ticker_label, vertical: [(x, top_y), (x, bottom_y)] hoặc [(x, y)] nếu lineplot_get_dot.
         - Có ticker_label, horizontal: [(left_x, y), (right_x, y)] hoặc [(x, y)].
-        - Không có ticker_label: tâm (x, y) của các thành phần liên thông, sắp theo x.
+        - Không có ticker_label, lineplot_get_dot: `LinePoints` khoảng 40 điểm dọc theo đường, sắp theo x, gồm điểm
+          đầu, cuối, cao nhất, thấp nhất (in ra có ghi rõ).
+        - Không có ticker_label, trường hợp khác (scatter, bubble): tâm (x, y) của các thành phần liên thông.
 
     Raises:
         ValueError: Nếu không có pixel nào của chuỗi gần vị trí nhãn.
@@ -1391,9 +1453,24 @@ def get_edgepoints(
     arr = to_rgb_array(image)
     h, w = arr.shape[:2]
     target, desc = _target_mask(arr, masks, rgb_of_interest, mask_labels_of_interest)
+    target = _without_layout_boxes(image, target)
     vertical = chart_orientation == "vertical"
+    extent = h if vertical else w
+    gap = max(4, int(0.012 * extent))
+
+    filled = ""
+    if lineplot_get_dot and _typical_thickness(target, vertical, gap) > 0.03 * extent:
+        # Model hay truyền lineplot_get_dot=True cho biểu đồ miền: một điểm giữa vùng tô không dùng để đo được
+        lineplot_get_dot = False
+        filled = ", filled area: returning both boundaries"
+    trace = None
+    if lineplot_get_dot:
+        ink = line_ink(arr)
+        trace = trace_line(target if vertical else target.T, ink if vertical else ink.T)
 
     if ticker_label is None:
+        if trace is not None:
+            return _line_points(image, target, trace, vertical, desc)
         comps = connected_components(target, min_area=max(3, int(0.000005 * h * w)))
         pts = sorted((int(round(c.centroid[0])), int(round(c.centroid[1]))) for c in comps)
         vis = highlight_mask(image, target)
@@ -1405,8 +1482,29 @@ def get_edgepoints(
         return pts
 
     center, label_box, how = _locate_ticker(image, str(ticker_label), "x" if vertical else "y", axis_threshold)
+    how += filled
     c = int(round(center))
     limit = w if vertical else h
+
+    if trace is not None:
+        # Điểm nằm trên đường đã dò tại cột của nhãn (cho lệch vài pixel ở hai đầu đường)
+        near = min(max(c, trace.first_x), trace.last_x)
+        if abs(near - c) <= 12:
+            value, interpolated = trace.point_at(near)
+            point = (near, int(round(value))) if vertical else (int(round(value)), near)
+            if interpolated:
+                how += ", line hidden here: interpolated"
+            vis = _line_visual(image, target, trace, vertical)
+            draw = ImageDraw.Draw(vis)
+            draw.line([(near, 0), (near, h)] if vertical else [(0, near), (w, near)], fill=(0, 170, 0), width=1)
+            if label_box is not None:
+                draw.rectangle(list(label_box), outline=(0, 170, 0), width=3)
+            draw.ellipse([point[0] - 6, point[1] - 6, point[0] + 6, point[1] + 6], outline=(0, 0, 255), width=3)
+            emit_visual(add_caption_banner(vis, f"get_edgepoints ({desc}) at '{ticker_label}' ({how}): [{point}]", 13),
+                        "get_edgepoints")
+            return [point]
+        how += ", outside the traced line"
+
     found: list[tuple[int, int]] | None = None
     used = c
     for off in [0] + [s * d for d in range(1, 13) for s in (1, -1)]:
@@ -1423,13 +1521,6 @@ def get_edgepoints(
             f"get_edgepoints: không có pixel của chuỗi ({desc}) gần nhãn '{ticker_label}' (vị trí {c}px). "
             "Hãy kiểm tra màu chuỗi hoặc làm sạch ảnh."
         )
-
-    extent = h if vertical else w
-    gap = max(4, int(0.012 * extent))
-    if lineplot_get_dot and _typical_thickness(target, vertical, gap) > 0.03 * extent:
-        # Model hay truyền lineplot_get_dot=True cho biểu đồ miền: một điểm giữa vùng tô không dùng để đo được
-        lineplot_get_dot = False
-        how += ", filled area: returning both boundaries"
 
     if lineplot_get_dot:
         # Chọn đoạn gần trung vị của các đoạn ở cột lân cận (bỏ qua nhiễu, chữ cùng màu)

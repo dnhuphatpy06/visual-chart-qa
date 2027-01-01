@@ -58,7 +58,7 @@ from src.tools.image_utils import (
     to_rgb_array,
     union_xyxy,
 )
-from src.tools.layout import layout_box
+from src.tools.layout import layout_box, layout_tickers
 from src.tools.models_loader import OCRDetection, get_vision_registry
 from src.tools.text_utils import (
     digits_compatible,
@@ -277,6 +277,30 @@ def _prefer_fill_color(
     return dominant_color(fill)
 
 
+def _text_color(
+    arr: np.ndarray, bg: tuple[int, int, int], text_bbox: tuple[int, int, int, int]
+) -> tuple[int, int, int] | None:
+    """Màu chữ của một mục chú giải, đo trên phần sau của khung (phần đầu khung có thể chứa ô màu)."""
+    x1, y1, x2, y2 = text_bbox
+    start = x1 + min(2 * max(4, y2 - y1), max(0, x2 - x1) // 3)
+    patch = arr[max(0, y1):max(0, y2), max(0, start):max(0, x2)]
+    if patch.size == 0:
+        return None
+    return dominant_color(patch, exclude=[bg], exclude_tolerance=60)
+
+
+def _is_line_with_dot(mask: np.ndarray, th: int) -> bool:
+    """Marker "đường có điểm" (chấm đặc hoặc vòng rỗng giữa một đoạn thẳng): hai đầu là nét mảnh cùng độ cao."""
+    edge = max(1, mask.shape[1] // 6)
+    centers = []
+    for part in (mask[:, :edge], mask[:, -edge:]):
+        rows = np.flatnonzero(part.any(axis=1))
+        if rows.size == 0 or rows[-1] - rows[0] + 1 > 0.5 * th:
+            return False
+        centers.append((rows[0] + rows[-1]) / 2.0)
+    return abs(centers[0] - centers[1]) <= 2 and mask.shape[0] > 0.5 * th
+
+
 def _find_marker_near_text(
     arr: np.ndarray,
     bg: tuple[int, int, int],
@@ -292,8 +316,9 @@ def _find_marker_near_text(
     - thành phần có màu trong khung chữ phải khá đặc.
     - thành phần bên trái khung chỉ được nhận khi giữa nó và chữ không có nét nào khác rộng hơn ~một chữ cái (không lấy
       ô màu của mục đứng trước trong chú giải nằm ngang).
-    Thứ tự ưu tiên: có màu bên trái khung > có màu trong khung > không màu bên trái khung > không màu trong khung. Bên
-    trái khung lấy thành phần gần chữ nhất; trong khung lấy thành phần trái nhất (ô màu đứng trước chữ).
+    Thứ tự ưu tiên: có màu bên trái khung > có màu trong khung (khác màu chữ) > không màu bên trái khung > có màu trong
+    khung nhưng trùng màu chữ (thường là một nét chữ: chữ chú giải xanh đen mà marker xám) > không màu trong khung.
+    Bên trái khung lấy thành phần gần chữ nhất; trong khung lấy thành phần trái nhất (ô màu đứng trước chữ).
 
     Args:
         arr: Ảnh RGB dạng mảng.
@@ -316,6 +341,7 @@ def _find_marker_near_text(
     if wx2 - wx1 < 3 or wy2 - wy1 < 3:
         return None
     window = arr[wy1:wy2, wx1:wx2]
+    text_rgb = _text_color(arr, bg, text_bbox)
     fg = color_distance(window, bg) > 50
     comps = connected_components(fg, min_area=4)
     # Nhóm ưu tiên (số nhỏ hơn tốt hơn) -> (điểm trong nhóm, hộp, màu)
@@ -331,7 +357,8 @@ def _find_marker_near_text(
         if require_color and not colored:
             continue
         box = (wx1 + cx, wy1 + cy, wx1 + cx + cw, wy1 + cy + ch)
-        is_outside = box[0] < x1
+        # Nằm bên trái khung khi phần lớn thành phần ở bên trái (chữ cái đầu thò ra 1 pixel không phải ô màu)
+        is_outside = (box[0] + box[2]) / 2 < x1
         if is_outside and box[2] < x1:
             # Giữa ô màu và chữ phải gần như trống: nét khác chen giữa rộng hơn ~một chữ cái (vd chữ của mục đứng trước)
             # thì đây là ô của mục khác. Cho phép một phần chữ cái vì khung chữ chia theo tỉ lệ ký tự có thể lệch vào chữ.
@@ -346,9 +373,14 @@ def _find_marker_near_text(
         else:
             blob = 0.4 * th <= cw <= 3.5 * th and 0.4 * th <= ch <= 2.5 * th and fill >= 0.75
             line = cw >= th and ch <= 0.5 * th and fill >= 0.75
-            if not (blob or line):
+            dotted = cw >= 1.5 * th and ch <= 2.5 * th and _is_line_with_dot(comp.mask[cy: cy + ch, cx: cx + cw], th)
+            if not (blob or line or dotted):
                 continue  # nét chữ xám/đen
-        group = (0 if is_outside else 1) if colored else (2 if is_outside else 3)
+        if colored:
+            glyph = text_rgb is not None and float(np.linalg.norm(np.subtract(rgb, text_rgb))) < 40
+            group = 0 if is_outside else (3 if glyph else 1)
+        else:
+            group = 2 if is_outside else 4
         score = float(box[2]) if is_outside else float(-box[0])  # ngoài: gần chữ nhất; trong: trái nhất
         if group not in best or score > best[group][0]:
             best[group] = (score, box, rgb)
@@ -356,6 +388,38 @@ def _find_marker_near_text(
         return None
     _, box, rgb = best[min(best)]
     return box, rgb
+
+
+def _direct_label_marker(
+    arr: np.ndarray,
+    bg: tuple[int, int, int],
+    text_bbox: tuple[int, int, int, int],
+    marker: tuple[tuple[int, int, int, int], tuple[int, int, int]] | None,
+) -> tuple[tuple[int, int, int, int], tuple[int, int, int]] | None:
+    """Tên ghi cạnh đường (không có ô màu): chữ mang màu của đường nên lấy màu chữ.
+
+    Chỉ áp dụng cho chữ có màu đậm (chênh lệch kênh > 60, chữ chú giải xám xanh thông thường không tính) khi không
+    thấy marker, hoặc "marker" tìm được khác màu chữ và cách chữ hơn một chiều cao chữ (thường là đầu mút của đường
+    bên cạnh).
+
+    Returns:
+        (hộp, màu) thay cho marker; hộp là khung chữ để `get_marker_rgb` đo đúng màu chữ.
+    """
+    text_rgb = _text_color(arr, bg, text_bbox)
+    if text_rgb is None:
+        return marker
+    saturated = max(text_rgb) - min(text_rgb) > 60 and _is_colored(text_rgb)
+    if marker is None:
+        # chữ xám vừa (không phải chữ đen thường) mà không có ô màu: chuỗi màu xám ghi tên cạnh đường
+        grey_series = is_grayish(text_rgb) and 90 <= max(text_rgb) <= 190
+        return (text_bbox, text_rgb) if saturated or grey_series else None
+    if not saturated:
+        return marker
+    box, rgb = marker
+    same = float(np.linalg.norm(np.subtract(rgb, text_rgb))) < 60
+    if same or text_bbox[0] - box[2] <= max(4, text_bbox[3] - text_bbox[1]):
+        return marker
+    return text_bbox, text_rgb
 
 
 def _text_after_marker(
@@ -482,7 +546,8 @@ def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_Lege
                     best = (rank, bbox)
             if best is None:
                 continue
-            marker = _find_marker_near_text(arr, bg, best[1], require_color=False)
+            marker = _direct_label_marker(arr, bg, best[1],
+                                          _find_marker_near_text(arr, bg, best[1], require_color=False))
             entries.append(
                 _LegendEntry(
                     text=term,
@@ -498,6 +563,7 @@ def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_Lege
             marker = _find_marker_near_text(arr, bg, det.bbox, require_color=True)
             if marker is None:
                 continue
+            marker = _direct_label_marker(arr, bg, det.bbox, marker)
             entries.append(_LegendEntry(text=_strip_marker_junk(det.text), text_bbox=_text_after_marker(det.bbox, marker[0]),
                                         marker_bbox=marker[0], rgb=marker[1]))
 
@@ -654,6 +720,35 @@ def _swatch_boxes(arr: np.ndarray, bg: tuple[int, int, int]) -> list[tuple[tuple
         rgb = _prefer_fill_color(pixels, bg, dominant_color(pixels, exclude=[bg]))
         if rgb is not None:
             blobs.append(((x, y, x + w, y + h), rgb))
+    return _same_size_group(blobs)
+
+
+def _line_boxes(arr: np.ndarray, bg: tuple[int, int, int]) -> list[tuple[tuple[int, int, int, int], tuple[int, int, int]]]:
+    """Như `_swatch_boxes` nhưng cho chú giải của biểu đồ đường: marker là đoạn thẳng ngang.
+
+    Args:
+        arr: Ảnh vùng chú giải.
+        bg: Màu nền.
+
+    Returns:
+        Danh sách (hộp xyxy, màu) theo thứ tự đọc.
+    """
+    lines = []
+    for comp in connected_components(color_distance(arr, bg) > 50, min_area=20):
+        x, y, w, h = comp.bbox
+        if w < 15 or h < 2 or w <= 3.5 * h or comp.area < 0.85 * w * h:
+            continue
+        pixels = arr[comp.mask]
+        rgb = _prefer_fill_color(pixels, bg, dominant_color(pixels, exclude=[bg]))
+        if rgb is not None:
+            lines.append(((x, y, x + w, y + h), rgb))
+    return _same_size_group(lines)
+
+
+def _same_size_group(
+    blobs: list[tuple[tuple[int, int, int, int], tuple[int, int, int]]]
+) -> list[tuple[tuple[int, int, int, int], tuple[int, int, int]]]:
+    """Nhóm cùng cỡ đông nhất (marker của một chú giải bằng nhau), sắp theo thứ tự đọc."""
     if not blobs:
         return []
     size = lambda b: (b[0][2] - b[0][0], b[0][3] - b[0][1])
@@ -697,6 +792,8 @@ def _entries_by_swatch_order(
     bg = estimate_background_color(arr)
     swatches = _swatch_boxes(arr, bg)
     if len(swatches) != len(terms):
+        swatches = _line_boxes(arr, bg)  # chú giải của biểu đồ đường
+    if len(swatches) != len(terms):
         return None
     for e in found:
         if e.marker_bbox is None:
@@ -708,7 +805,13 @@ def _entries_by_swatch_order(
     entries = []
     for i, (term, (marker, rgb)) in enumerate(zip(terms, swatches)):
         same_row = [b[0] for b, _ in swatches if b[0] > marker[2] and b[1] < marker[3] and b[3] > marker[1]]
-        text_bbox = _text_right_of(arr, bg, marker, min(same_row) - 1 if same_row else arr.shape[1])
+        row = marker
+        width, height = marker[2] - marker[0], marker[3] - marker[1]
+        if width > 3.5 * height:  # đoạn thẳng mỏng: dải chữ cao hơn nét nhiều
+            half = max(8, width // 4)
+            mid = (marker[1] + marker[3]) // 2
+            row = (marker[0], max(0, mid - half), marker[2], min(arr.shape[0], mid + half))
+        text_bbox = _text_right_of(arr, bg, row, min(same_row) - 1 if same_row else arr.shape[1])
         entries.append(_LegendEntry(text=term, text_bbox=text_bbox, marker_bbox=marker, rgb=rgb))
     return entries
 
@@ -789,7 +892,11 @@ def get_marker_rgb(
     """
     image = ensure_pil(image)
     if not bbox_mapping:
-        raise ValueError("bbox_mapping rỗng: annotate_legend không tìm thấy mục chú giải nào nên không lấy được màu marker.")
+        raise ValueError(
+            "bbox_mapping rỗng: annotate_legend không tìm thấy mục chú giải nào nên không lấy được màu marker. Biểu đồ "
+            "không có chú giải thì lấy màu bằng segment_and_mark(chart_image, segmentation_model='color') "
+            "rồi đọc mask['rgb']."
+        )
     idx: int | None = None
     if label_of_interest is not None:
         if int(label_of_interest) not in bbox_mapping:
@@ -1303,7 +1410,7 @@ def _axis_once(
     threshold: float,
     axis_tickers: list[str] | None,
     engine: str,
-) -> tuple[list[float], list[int], tuple[int, int, int, int], list[str]]:
+) -> tuple[list[float], list[int], tuple[int, int, int, int], list[str], bool]:
     """Một lần thử định vị trục với một ngưỡng vùng quét và một engine OCR.
 
     Args:
@@ -1314,7 +1421,8 @@ def _axis_once(
         engine: Engine OCR.
 
     Returns:
-        Bộ (giá trị, pixel, vùng quét, danh sách chữ OCR thô).
+        Bộ (giá trị, pixel, vùng quét, danh sách chữ OCR thô, khớp metadata). Phần tử cuối là False khi có
+        `axis_tickers` mà dưới 2 số OCR nằm trong đó (kết quả là số thô, chỉ dùng khi không còn cách nào khác).
     """
     w, h = image.size
     region = _axis_region(w, h, axis, threshold)
@@ -1324,15 +1432,19 @@ def _axis_once(
     lang_hint = number_lang_hint()
     nums = _numeric_detections(dets, lang_hint)
 
+    matched = True
     if axis_tickers:
         allowed = [v for v in (parse_tick_value(t, lang_hint) for t in axis_tickers) if v is not None]
         if len(allowed) >= 2:
             filtered = [(v, d) for v, d in nums if any(abs(v - a) <= 1e-6 * max(1.0, abs(a)) for a in allowed)]
-            if len(filtered) >= 2:
+            # Số ngoài metadata thường là OCR đọc sai ("2.5" thành 2.2): không trộn vào để khớp trục
+            if len({v for v, _ in filtered}) >= 2:
                 nums = filtered
+            else:
+                matched = False
 
     if not nums:
-        return [], [], region, raw_texts
+        return [], [], region, raw_texts, matched
 
     # Giữ cột (trục y) / hàng (trục x) thẳng hàng có nhiều mốc số nhất
     med_h = float(np.median([d.height for _, d in nums]))
@@ -1364,7 +1476,51 @@ def _axis_once(
     for v, p in zip(values, pixels):
         merged.setdefault(float(v), []).append(float(p))
     pairs = sorted((v, int(round(np.median(ps)))) for v, ps in merged.items())
-    return [p[0] for p in pairs], [p[1] for p in pairs], region, raw_texts
+    return [p[0] for p in pairs], [p[1] for p in pairs], region, raw_texts, matched
+
+
+def _complete_ticks(
+    values: list[float], pixels: list[int], tickers: list[str], extent: int
+) -> tuple[list[float], list[int], list[float]]:
+    """Bù các mốc có trong metadata mà OCR không đọc được, bằng đường thẳng khớp qua các mốc đã đọc.
+
+    Chỉ bù khi mọi mốc metadata là số, cách đều nhau (trục tuyến tính) và các mốc đọc được nằm sát đường khớp;
+    ngược lại (trục log, trục năm quay vòng "99", "00"...) giữ nguyên kết quả OCR.
+
+    Args:
+        values: Giá trị OCR đọc được.
+        pixels: Vị trí pixel tương ứng.
+        tickers: Mốc trục từ metadata.
+        extent: Kích thước ảnh theo hướng trục (H với trục dọc, W với trục ngang).
+
+    Returns:
+        Bộ (giá trị, pixel, giá trị được bù) sắp theo giá trị tăng dần.
+    """
+    lang_hint = number_lang_hint()
+    parsed = [parse_tick_value(t, lang_hint) for t in tickers]
+    if len(parsed) < 3 or any(v is None for v in parsed) or len(values) < 2:
+        return values, pixels, []
+    known = sorted(float(v) for v in parsed)
+    steps = np.diff(known)
+    step = float(np.median(steps))
+    if step <= 0 or np.any(np.abs(steps - step) > 0.01 * step):
+        return values, pixels, []
+    if any(min(abs(v - k) for k in known) > 0.01 * step for v in values):
+        return values, pixels, []  # có số đọc được nằm ngoài metadata: không đủ tin để bù
+    slope, intercept = np.polyfit(np.array(values, dtype=float), np.array(pixels, dtype=float), 1)
+    if np.abs(slope * np.array(values) + intercept - np.array(pixels)).max() > max(3.0, 0.01 * extent):
+        return values, pixels, []
+    pairs = {float(v): int(p) for v, p in zip(values, pixels)}
+    added = []
+    for k in known:
+        if any(abs(k - v) <= 0.01 * step for v in pairs):
+            continue
+        pos = int(round(slope * k + intercept))
+        if 0 <= pos < extent:
+            pairs[k] = pos
+            added.append(k)
+    ordered = sorted(pairs)
+    return ordered, [pairs[v] for v in ordered], added
 
 
 @chart_tool("universal")
@@ -1380,11 +1536,14 @@ def axis_localizer(
     1.5M) -> giữ các mốc thẳng hàng -> loại mốc không khớp quan hệ tuyến tính. Nếu tìm được ít
     hơn 2 mốc thì tự thử lại với engine OCR dự phòng và dải quét rộng hơn.
 
+    Có mốc trục của metadata (`axis_tickers`, hoặc bố cục ngầm với trục "x"/"y" dạng số) thì chỉ khớp bằng các số OCR
+    nằm trong đó, rồi bù những mốc OCR không đọc được (`_complete_ticks`).
+
     Args:
         image: Ảnh biểu đồ.
         axis: "x" (trục ngang), "y" (trục dọc trái) hoặc "right_y" (trục dọc phải).
         axis_threshold: Tỉ lệ ảnh được quét tính từ cạnh ảnh phía trục (mặc định 0.2).
-        axis_tickers: Danh sách mốc trục đọc từ metadata (tùy chọn) để lọc mốc OCR sai.
+        axis_tickers: Danh sách mốc trục đọc từ metadata (tùy chọn) để lọc mốc OCR sai và bù mốc thiếu.
 
     Returns:
         Cặp (axis_values, axis_pixel_positions) sắp theo giá trị tăng dần.
@@ -1401,18 +1560,37 @@ def axis_localizer(
         attempts.append((reg.ocr_fallback, min(0.45, axis_threshold * 1.6)))
     attempts.append(("auto", min(0.45, axis_threshold * 1.6)))
 
+    tickers = list(axis_tickers or [])
+    if not tickers and axis in ("x", "y"):
+        implicit = list(layout_tickers(axis, image))
+        if implicit and all(parse_tick_value(t, number_lang_hint()) is not None for t in implicit):
+            tickers = implicit
+
     seen_texts: list[str] = []
     values: list[float] = []
     pixels: list[int] = []
     region = (0, 0, 0, 0)
+    raw_fit = None  # kết quả không khớp metadata, chỉ dùng khi mọi lần thử đều không khớp
     for engine, thr in attempts:
         try:
-            values, pixels, region, raw = _axis_once(image, axis, thr, axis_tickers, engine)
+            found_values, found_pixels, found_region, raw, matched = _axis_once(image, axis, thr, tickers, engine)
         except Exception as exc:  # noqa: BLE001 - lỗi engine OCR, thử lần sau
-            raw = [f"<OCR error: {exc}>"]
+            seen_texts.append(f"<OCR error: {exc}>")
+            continue
         seen_texts.extend(raw)
-        if len(values) >= 2:
-            break
+        if len(found_values) >= 2:
+            if matched:
+                values, pixels, region = found_values, found_pixels, found_region
+                break
+            raw_fit = raw_fit or (found_values, found_pixels, found_region)
+    added: list[float] = []
+    if len(values) >= 2:
+        extent = image.width if axis == "x" else image.height
+        values, pixels, added = _complete_ticks(values, pixels, tickers, extent)
+    elif raw_fit is not None:
+        values, pixels, region = raw_fit
+        print(f"axis_localizer: các số OCR đọc được {values} không khớp mốc trục của metadata {tickers}; "
+              "kiểm lại trên ảnh trước khi dùng.")
     if len(values) < 2:
         raise ValueError(
             f"axis_localizer: chỉ tìm được {len(values)} mốc số trên trục '{axis}'. "
@@ -1425,13 +1603,15 @@ def axis_localizer(
     draw.rectangle(list(region), outline=(0, 160, 255), width=2)
     font = get_font(max(12, int(min(image.size) / 50)))
     for v, p in zip(values, pixels):
+        color = (150, 0, 200) if v in added else (255, 0, 0)  # tím: mốc bù từ metadata
         if axis == "x":
-            draw.line([(p, region[1]), (p, region[3])], fill=(255, 0, 0), width=2)
-            draw.text((p + 3, region[1] + 2), f"{v:g}", fill=(255, 0, 0), font=font)
+            draw.line([(p, region[1]), (p, region[3])], fill=color, width=2)
+            draw.text((p + 3, region[1] + 2), f"{v:g}", fill=color, font=font)
         else:
-            draw.line([(region[0], p), (region[2], p)], fill=(255, 0, 0), width=2)
-            draw.text((region[0] + 2, p - 14), f"{v:g}", fill=(255, 0, 0), font=font)
-    emit_visual(add_caption_banner(vis, f"axis_localizer('{axis}'): values={values} pixels={pixels}", 13),
+            draw.line([(region[0], p), (region[2], p)], fill=color, width=2)
+            draw.text((region[0] + 2, p - 14), f"{v:g}", fill=color, font=font)
+    note = f"\npurple = tick not read by OCR, placed from metadata: {added}" if added else ""
+    emit_visual(add_caption_banner(vis, f"axis_localizer('{axis}'): values={values} pixels={pixels}{note}", 13),
                 f"axis_localizer {axis}")
     return values, pixels
 

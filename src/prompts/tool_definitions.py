@@ -232,8 +232,8 @@ TOOL_DOCS: tuple[ToolDoc, ...] = (
     ToolDoc(
         "get_edgepoints", "line_area_scatter",
         'def get_edgepoints(image: PIL.Image.Image, masks: list | None = None, rgb_of_interest: tuple[int,int,int] | None = None, ticker_label: str | None = None, mask_labels_of_interest: list[int] | None = None, chart_orientation: str = "vertical", lineplot_get_dot: bool = False, axis_threshold: float = 0.15) -> list[tuple[int, int]]:',
-        "Computes edge points of a chart segment filtered by color, axis label, or mask indices, scanning perpendicular to the center of the matched axis label. For line plots set lineplot_get_dot=True to get the line/marker position at the label. Without ticker_label, returns the centroids of all matching markers (scatter plots).",
-        "Tìm điểm biên của phân đoạn (lọc theo màu, nhãn trục, số nhãn mask) bằng cách quét vuông góc tại tâm nhãn trục. Biểu đồ đường: lineplot_get_dot=True để lấy vị trí đường/điểm tại nhãn. Không có ticker_label: trả tâm của mọi điểm cùng màu (biểu đồ phân tán).",
+        "Computes edge points of a chart segment filtered by color, axis label, or mask indices, scanning perpendicular to the center of the matched axis label. For line plots set lineplot_get_dot=True: the line of that colour is traced continuously; with ticker_label it returns the point of the line at that label, without ticker_label it returns about 40 points along the whole line, including the start, end, highest and lowest points. Without ticker_label and lineplot_get_dot=False, returns the centroids of all matching markers (scatter plots).",
+        "Tìm điểm biên của phân đoạn (lọc theo màu, nhãn trục, số nhãn mask) bằng cách quét vuông góc tại tâm nhãn trục. Biểu đồ đường: lineplot_get_dot=True thì đường cùng màu được dò liền mạch; có ticker_label trả điểm của đường tại nhãn, không có ticker_label trả khoảng 40 điểm dọc cả đường, gồm điểm đầu, cuối, cao nhất, thấp nhất. Không ticker_label và lineplot_get_dot=False: trả tâm của mọi điểm cùng màu (biểu đồ phân tán).",
         (("image (PIL.Image.Image)", "Input chart image", "Ảnh biểu đồ"),
          ("masks (list or None)", "Masks from segment_and_mark", "Mask từ segment_and_mark"),
          ("rgb_of_interest (tuple or None)", "Target RGB color", "Màu cần tìm"),
@@ -242,8 +242,8 @@ TOOL_DOCS: tuple[ToolDoc, ...] = (
          ("chart_orientation (str)", '"vertical" or "horizontal"', '"vertical" hoặc "horizontal"'),
          ("lineplot_get_dot (bool)", "True for line plot dots, False for area segments", "True cho điểm của đường, False cho vùng miền"),
          ("axis_threshold (float)", "Portion of the image scanned for axis labels (0.15)", "Tỉ lệ ảnh quét nhãn trục (0.15)")),
-        "list[tuple[int,int]]: Vertical: [(x, top_y), (x, bottom_y)]; Horizontal: [(left_x, y), (right_x, y)]. Image y grows DOWNWARD, so top_y < bottom_y and the value of a stacked band is value(top_y) - value(bottom_y)",
-        "list[tuple[int,int]]: đứng: [(x, top_y), (x, bottom_y)]; ngang: [(left_x, y), (right_x, y)]. Tọa độ y của ảnh tăng XUỐNG DƯỚI, nên top_y < bottom_y và giá trị một dải chồng = giá trị(top_y) - giá trị(bottom_y)",
+        "list[tuple[int,int]]: Vertical: [(x, top_y), (x, bottom_y)]; Horizontal: [(left_x, y), (right_x, y)]; line plots (lineplot_get_dot=True): [(x, y)] at the label, or points along the line sorted by x. Image y grows DOWNWARD, so top_y < bottom_y (the highest value has the SMALLEST y) and the value of a stacked band is value(top_y) - value(bottom_y)",
+        "list[tuple[int,int]]: đứng: [(x, top_y), (x, bottom_y)]; ngang: [(left_x, y), (right_x, y)]; biểu đồ đường (lineplot_get_dot=True): [(x, y)] tại nhãn, hoặc các điểm dọc đường sắp theo x. Tọa độ y của ảnh tăng XUỐNG DƯỚI, nên top_y < bottom_y (giá trị cao nhất có y NHỎ nhất) và giá trị một dải chồng = giá trị(top_y) - giá trị(bottom_y)",
         'edge_points = get_edgepoints(chart_image, rgb_of_interest=(106, 184, 209), ticker_label="Q2")\nline_dots = get_edgepoints(chart_image, rgb_of_interest=(237, 0, 209), ticker_label="Q1", lineplot_get_dot=True)\nprint(edge_points, line_dots)',
     ),
     # ------------------------------------------------------------------ Radial / radar

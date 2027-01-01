@@ -96,8 +96,8 @@ CHART_TYPES: dict[str, ChartTypeInfo] = {
             "line", "line", "line chart", "biểu đồ đường",
             "Points connected by lines (one line per series, optionally with markers); the y position at each x tick encodes the value.",
             "Các điểm nối bằng đường (mỗi chuỗi một đường, có thể có điểm đánh dấu); vị trí theo trục y tại mỗi mốc x là giá trị.",
-            "get_marker_rgb for the series -> get_edgepoints(rgb_of_interest, ticker_label, lineplot_get_dot=True) -> axis_localizer('y') -> interpolate_pixel_to_value(y).",
-            "get_marker_rgb lấy màu đường -> get_edgepoints(rgb_of_interest, ticker_label, lineplot_get_dot=True) -> axis_localizer('y') -> interpolate_pixel_to_value(y).",
+            "get_marker_rgb for the series -> get_edgepoints(rgb_of_interest, ticker_label, lineplot_get_dot=True) -> axis_localizer('y') -> interpolate_pixel_to_value(y). For the maximum, minimum, first/last value or counting turns, call get_edgepoints(rgb_of_interest, lineplot_get_dot=True) WITHOUT ticker_label: it returns points along the whole line and names the start, end, highest and lowest ones (smallest pixel y = highest value).",
+            "get_marker_rgb lấy màu đường -> get_edgepoints(rgb_of_interest, ticker_label, lineplot_get_dot=True) -> axis_localizer('y') -> interpolate_pixel_to_value(y). Hỏi cao nhất, thấp nhất, giá trị đầu/cuối kỳ thì gọi get_edgepoints(rgb_of_interest, lineplot_get_dot=True) KHÔNG truyền ticker_label: nhận các điểm dọc cả đường, có ghi điểm đầu, cuối, cao nhất, thấp nhất (pixel y nhỏ nhất = giá trị cao nhất).",
         ),
         ChartTypeInfo(
             "area", "area", "area chart", "biểu đồ miền",

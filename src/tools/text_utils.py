@@ -276,6 +276,8 @@ def parse_tick_value(text: str | None, lang_hint: str | None = None) -> float | 
         return None
     sign, body = match.groups()
     body = body.rstrip(".,")
+    if "%" in str(text) and body.count(".") == 1 and "," not in body:
+        lang_hint = None  # "2.500%" là 2,5% (lợi suất ghi kiểu Anh), không phải 2500%
     try:
         value = float(_normalize_number_separators(body, lang_hint))
     except ValueError:
