@@ -1104,6 +1104,9 @@ class MaskInfo(dict):
 
     _ORDER = ("label", "rgb", "bbox", "area", "centroid")
     _HIDDEN = ("predicted_iou", "stability_score")
+    # So theo đối tượng: so từng khóa sẽ vỡ ở mảng numpy, làm `masks.index(m)` / `m in masks` của agent báo lỗi
+    __eq__ = object.__eq__
+    __ne__ = object.__ne__
 
     def __repr__(self) -> str:
         """Các khóa hữu ích trước, mảng chỉ ghi kích thước."""
@@ -1221,6 +1224,15 @@ def _axis_region(w: int, h: int, axis: str, threshold: float) -> tuple[int, int,
     raise ValueError("Tham số axis chỉ nhận 'x', 'y' hoặc 'right_y'.")
 
 
+def number_lang_hint() -> str | None:
+    """Gợi ý dấu phân cách số theo ngôn ngữ OCR đang cấu hình: "vi" thì "50.000" là năm mươi nghìn.
+
+    Returns:
+        "vi" nếu OCR có tiếng Việt, ngược lại None (quy ước Anh).
+    """
+    return "vi" if "vie" in str(getattr(get_vision_registry(), "tesseract_lang", "")) else None
+
+
 def _numeric_detections(dets: list[OCRDetection], lang_hint: str | None = None) -> list[tuple[float, OCRDetection]]:
     """Đọc các vùng chữ là số; tách vùng chứa nhiều số liền nhau ("2016 2017") theo vị trí ký tự.
 
@@ -1309,10 +1321,11 @@ def _axis_once(
     crop = image.crop(region)
     dets = get_vision_registry().run_ocr(crop, engine=engine, level="word")
     raw_texts = [d.text for d in dets]
-    nums = _numeric_detections(dets)
+    lang_hint = number_lang_hint()
+    nums = _numeric_detections(dets, lang_hint)
 
     if axis_tickers:
-        allowed = [v for v in (parse_tick_value(t) for t in axis_tickers) if v is not None]
+        allowed = [v for v in (parse_tick_value(t, lang_hint) for t in axis_tickers) if v is not None]
         if len(allowed) >= 2:
             filtered = [(v, d) for v, d in nums if any(abs(v - a) <= 1e-6 * max(1.0, abs(a)) for a in allowed)]
             if len(filtered) >= 2:
@@ -1449,7 +1462,8 @@ def interpolate_pixel_to_value(
     """
     if len(axis_values) < 2 or len(axis_values) != len(axis_pixel_positions):
         raise ValueError("Cần ít nhất 2 cặp (giá trị trục, tọa độ pixel) khớp nhau để nội suy.")
-    parsed = [parse_tick_value(v) if isinstance(v, str) else v for v in axis_values]
+    lang_hint = number_lang_hint()
+    parsed = [parse_tick_value(v, lang_hint) if isinstance(v, str) else v for v in axis_values]
     if any(v is None for v in parsed):
         raise ValueError(f"Mốc trục không đọc được thành số: {axis_values}")
     px = np.array(axis_pixel_positions, dtype=float)

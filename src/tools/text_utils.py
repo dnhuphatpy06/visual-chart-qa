@@ -132,7 +132,7 @@ def best_fuzzy_match(
     return best_idx, best_score
 
 
-def _compact_label(text: str) -> str:
+def compact_label(text: str) -> str:
     """Dạng gọn để so khớp chính xác: chữ thường, bỏ dấu, bỏ khoảng trắng và dấu câu.
 
     Args:
@@ -188,8 +188,8 @@ def match_legend_label(
         (chỉ số tên được chọn hoặc None, danh sách (chỉ số, điểm) sắp theo điểm giảm dần).
     """
     ranked = sorted(((i, fuzzy_score(query, n)) for i, n in enumerate(names)), key=lambda t: -t[1])
-    key = _compact_label(query)
-    exact = [i for i, n in enumerate(names) if key and _compact_label(n) == key]
+    key = compact_label(query)
+    exact = [i for i, n in enumerate(names) if key and compact_label(n) == key]
     if len(exact) == 1:
         return exact[0], ranked
     ok = [(i, s) for i, s in ranked if s >= min_score and digits_compatible(query, names[i])]
@@ -207,7 +207,7 @@ def _normalize_number_separators(token: str, lang_hint: str | None = None) -> st
       ngược lại là dấu thập phân kiểu Việt (51,4).
     - Chỉ có `.`: nếu có từ 2 dấu chấm trở lên thì là phân cách nghìn (1.234.567); nếu có
       một dấu chấm và đúng 3 chữ số phía sau thì chỉ coi là phân cách nghìn khi `lang_hint`
-      là "vi"; ngược lại là dấu thập phân.
+      là "vi" (trừ "0.250": phần nguyên 0 thì là số thập phân); ngược lại là dấu thập phân.
 
     Args:
         token: Chuỗi chỉ gồm chữ số, dấu chấm, dấu phẩy (đã bỏ dấu âm/dương).
@@ -230,7 +230,7 @@ def _normalize_number_separators(token: str, lang_hint: str | None = None) -> st
         groups = token.split(".")
         if len(groups) > 2 and all(len(g) == 3 for g in groups[1:]):
             return token.replace(".", "")
-        if len(groups) == 2 and len(groups[1]) == 3 and lang_hint == "vi":
+        if len(groups) == 2 and len(groups[1]) == 3 and lang_hint == "vi" and groups[0] != "0":
             return token.replace(".", "")
     return token
 

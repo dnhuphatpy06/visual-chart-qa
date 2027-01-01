@@ -1,9 +1,11 @@
-"""Bố cục biểu đồ (hộp bao tiêu đề, vùng chú giải) do MLLM trích ở bước metadata, truyền NGẦM cho tool.
+"""Bố cục biểu đồ (hộp bao tiêu đề, vùng chú giải, mốc trục) do MLLM trích ở bước metadata, truyền NGẦM cho tool.
 
 MLLM trả `metadata["title_bbox"]` / `metadata["legend_bbox"]` dạng [x1, y1, x2, y2] theo thang tương đối 0-1000
 (src/prompts/metadata_prompt.py, `BBOX_LINE_*`). Executor bọc mỗi khối code của agent trong `use_chart_layout`, nên
 annotate_legend / clean_chart_image biết vùng chú giải và tiêu đề mà model không phải truyền thêm tham số (chữ ký tool
 giữ như paper).
+`metadata["x_axis_tickers"]` / `["y_axis_tickers"]` đi cùng đường này: get_bar / compute_bar_height dùng để nhận ra cột
+ngang, và get_bar suy vị trí cột theo thứ tự nhãn khi OCR không đọc được nhãn.
 
 - Tọa độ tương đối không phụ thuộc cỡ ảnh: ảnh gửi MLLM (processor tự thu nhỏ) và ảnh đưa vào tool
   (`tool_image_max_side`) cùng tỉ lệ khung, nên chỉ cần nhân với W/H của ảnh tool nhận.
@@ -34,17 +36,21 @@ _SCALE = 1000.0
 
 @dataclass(frozen=True)
 class ChartLayout:
-    """Hộp bao các thành phần của một ảnh biểu đồ.
+    """Hộp bao các thành phần và mốc trục của một ảnh biểu đồ.
 
     Attributes:
         title_bbox: Hộp tiêu đề [x1, y1, x2, y2] thang 0-1000 (None = không có).
         legend_bbox: Hộp vùng chú giải thang 0-1000 (None = không có).
         aspect: Tỉ lệ W/H của ảnh gốc.
+        x_tickers: Mốc trục x theo thứ tự trái -> phải (rỗng = không có).
+        y_tickers: Mốc trục y (rỗng = không có).
     """
 
     title_bbox: tuple[int, int, int, int] | None
     legend_bbox: tuple[int, int, int, int] | None
     aspect: float
+    x_tickers: tuple[str, ...] = ()
+    y_tickers: tuple[str, ...] = ()
 
 
 _LAYOUT: contextvars.ContextVar[ChartLayout | None] = contextvars.ContextVar("_LAYOUT", default=None)
@@ -70,6 +76,20 @@ def _as_box(value: Any) -> tuple[int, int, int, int] | None:
     return x1, y1, x2, y2
 
 
+def _as_tickers(value: Any) -> tuple[str, ...]:
+    """Đọc danh sách mốc trục của metadata thành bộ chuỗi (bỏ mốc rỗng).
+
+    Args:
+        value: Giá trị trong metadata.
+
+    Returns:
+        Bộ mốc; rỗng nếu không phải danh sách.
+    """
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(str(v).strip() for v in value if v is not None and str(v).strip())
+
+
 def layout_from_metadata(metadata: dict[str, Any] | None, image: Image.Image) -> ChartLayout | None:
     """Dựng bố cục từ metadata và ảnh gốc.
 
@@ -78,13 +98,15 @@ def layout_from_metadata(metadata: dict[str, Any] | None, image: Image.Image) ->
         image: Ảnh biểu đồ mà hộp được trích trên đó (hoặc ảnh cùng tỉ lệ khung).
 
     Returns:
-        ChartLayout, hoặc None nếu không có hộp nào.
+        ChartLayout, hoặc None nếu không có hộp lẫn mốc trục.
     """
     meta = metadata or {}
     title, legend = _as_box(meta.get("title_bbox")), _as_box(meta.get("legend_bbox"))
-    if title is None and legend is None:
+    x_tickers, y_tickers = _as_tickers(meta.get("x_axis_tickers")), _as_tickers(meta.get("y_axis_tickers"))
+    if title is None and legend is None and not x_tickers and not y_tickers:
         return None
-    return ChartLayout(title_bbox=title, legend_bbox=legend, aspect=image.width / max(1, image.height))
+    return ChartLayout(title_bbox=title, legend_bbox=legend, aspect=image.width / max(1, image.height),
+                       x_tickers=x_tickers, y_tickers=y_tickers)
 
 
 @contextlib.contextmanager
@@ -92,11 +114,11 @@ def use_chart_layout(metadata: dict[str, Any] | None, image: Image.Image) -> Ite
     """Đặt bố cục cho các tool gọi bên trong khối `with`.
 
     Args:
-        metadata: Metadata có `title_bbox` / `legend_bbox`.
+        metadata: Metadata có `title_bbox` / `legend_bbox` / `x_axis_tickers` / `y_axis_tickers`.
         image: Ảnh biểu đồ gốc.
 
     Yields:
-        Bố cục đang dùng (None nếu metadata không có hộp nào).
+        Bố cục đang dùng (None nếu metadata không có gì dùng được).
     """
     layout = layout_from_metadata(metadata, image)
     token = _LAYOUT.set(layout)
@@ -113,6 +135,36 @@ def current_layout() -> ChartLayout | None:
         ChartLayout hoặc None.
     """
     return _LAYOUT.get()
+
+
+def _same_frame(layout: ChartLayout, image: Image.Image) -> bool:
+    """Ảnh có cùng khung (tỉ lệ W/H) với ảnh gốc của bố cục không (ảnh đã cắt thì không).
+
+    Args:
+        layout: Bố cục.
+        image: Ảnh tool đang xử lý.
+
+    Returns:
+        True nếu áp được bố cục lên ảnh.
+    """
+    W, H = image.size
+    return W > 0 and H > 0 and abs(W / H - layout.aspect) <= _ASPECT_TOL * layout.aspect
+
+
+def layout_tickers(axis: str, image: Image.Image) -> tuple[str, ...]:
+    """Mốc trục từ metadata, nếu có bố cục và `image` cùng khung với ảnh gốc.
+
+    Args:
+        axis: "x" | "y".
+        image: Ảnh tool đang xử lý.
+
+    Returns:
+        Bộ mốc (rỗng nếu không dùng được).
+    """
+    layout = _LAYOUT.get()
+    if layout is None or not _same_frame(layout, image):
+        return ()
+    return layout.x_tickers if axis == "x" else layout.y_tickers
 
 
 def layout_box(
@@ -136,9 +188,9 @@ def layout_box(
     box = layout.title_bbox if name == "title" else layout.legend_bbox if name == "legend" else None
     if box is None:
         return None
-    W, H = image.size
-    if W <= 0 or H <= 0 or abs(W / H - layout.aspect) > _ASPECT_TOL * layout.aspect:
+    if not _same_frame(layout, image):
         return None
+    W, H = image.size
     x1 = int(box[0] / _SCALE * W - pad[0] * W)
     y1 = int(box[1] / _SCALE * H - pad[1] * H)
     x2 = int(round(box[2] / _SCALE * W + pad[2] * W))

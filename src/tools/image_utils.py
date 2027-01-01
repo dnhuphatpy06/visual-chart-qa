@@ -153,12 +153,12 @@ def color_distance(arr: np.ndarray, rgb: tuple[int, int, int] | list[int]) -> np
 
     Args:
         arr: Mảng RGB HxWx3.
-        rgb: Màu tham chiếu.
+        rgb: Màu tham chiếu (RGBA cũng được, kênh alpha bị bỏ qua).
 
     Returns:
         Mảng float HxW.
     """
-    target = np.array(rgb, dtype=np.float32).reshape(1, 1, 3)
+    target = np.array(list(rgb)[:3], dtype=np.float32).reshape(1, 1, 3)
     return np.linalg.norm(arr.astype(np.float32) - target, axis=-1)
 
 

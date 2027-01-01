@@ -45,8 +45,8 @@ class ChartTypeInfo:
     strategy_vi: str
 
 
-_BAR_STRAT_EN = "annotate_legend + get_marker_rgb (if several series) -> get_bar(rgb_of_interest, ticker_label) -> check the verification image -> compute_bar_height(bar, y_axis_tickers=metadata['y_axis_tickers'])."
-_BAR_STRAT_VI = "annotate_legend + get_marker_rgb (nếu nhiều chuỗi) -> get_bar(rgb_of_interest, ticker_label) -> kiểm tra ảnh -> compute_bar_height(bar, y_axis_tickers=metadata['y_axis_tickers'])."
+_BAR_STRAT_EN = "annotate_legend + get_marker_rgb (if several series) -> get_bar(rgb_of_interest, ticker_label) -> check the verification image -> compute_bar_height(bar, y_axis_tickers=metadata['y_axis_tickers']). To count, sum or compare shares over many categories, loop over the category tick labels and call get_bar for each one; with a single series do NOT pass a color (negative bars often use another color)."
+_BAR_STRAT_VI = "annotate_legend + get_marker_rgb (nếu nhiều chuỗi) -> get_bar(rgb_of_interest, ticker_label) -> kiểm tra ảnh -> compute_bar_height(bar, y_axis_tickers=metadata['y_axis_tickers']). Đếm, cộng hay tính tỉ lệ qua nhiều hạng mục thì lặp trên các mốc của trục hạng mục và gọi get_bar cho từng mốc; biểu đồ một chuỗi thì KHÔNG truyền màu (cột âm thường khác màu)."
 
 CHART_TYPES: dict[str, ChartTypeInfo] = {
     info.key: info

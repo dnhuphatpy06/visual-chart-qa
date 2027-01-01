@@ -78,6 +78,9 @@ _SCALE_RES = [(re.compile(p + r"(?![a-z0-9/])"), f) for p, f in _SCALES]
 _UNIT_RES = [(re.compile(p + r"(?![a-z0-9])"), u) for p, u in _UNITS]
 _COMPAT = {frozenset(("pct", "pp")), frozenset(("pp", "point"))}
 _YEAR = re.compile(r"(?:19|20)\d\d")
+# Mã kỳ kèm năm chép từ nhãn trục: "J-21", "Jan-21", "T1.21", "Q1/2021", "01/21" (số thuần không nhận dấu chấm)
+_PERIOD_CODE = re.compile(
+    r"(?:(?:[a-z]{1,3}|t\d{1,2}|q[1-4])\s*[-./']\s*|\d{1,2}\s*[-/]\s*)(?P<year>(?:19|20)\d\d|\d\d)", re.I)
 _FILLER = re.compile(r"(khoảng|xấp xỉ|tầm|about|around|đáp án|answer|là|is|usd|us\$|\$|vnd|vnđ|₫|[~≈:*()])", re.I)
 
 
@@ -193,7 +196,9 @@ def _numeric_match(p, g, tol, allow_ratio):
 def _canon(text):
     """Dạng chuẩn để so chữ: chữ thường, bỏ dấu tiếng Việt/dấu câu/khoảng trắng, số thứ tự đầu câu ("3. "),
     "Th3"/"Tháng 3" → "t3", năm 20xx → 2 số cuối khi đi kèm chữ/số khác ("Q1 2024" ≡ "Q1 24")."""
-    s = strip_accents(unicodedata.normalize("NFKC", str(text or "")).lower()).strip()
+    s = unicodedata.normalize("NFKC", str(text or "")).lower()
+    s = re.sub(r"(?<!\w)(?:ở|tại)(?!\w)", " ", s)  # từ đệm: "Non mall ở Q4.2025" ≡ "Non mall Q4.2025"
+    s = strip_accents(s).strip()
     s = re.sub(r"^\d+[.)]\s+", "", s)
     s = re.sub(r"\b(?:thang|th|t)\s*(\d{1,2})\b", r"t\1", s)
     toks = re.findall(r"[^\W_]+", s)
@@ -249,6 +254,10 @@ def score_vi(prediction, label, tol, extract=True, intent=None):
         return _text_match(pred, lab), "text"
     if _YEAR.fullmatch(lab):
         tol = 0.0
+        code = _PERIOD_CODE.fullmatch(pred.strip(" ."))
+        if code:  # hỏi năm nào mà đáp mã kỳ của trục: "J-21" là năm 2021
+            year = code.group("year")
+            return (year if len(year) == 4 else "20" + year) == lab, "text"
     pq, whole = _extract(pred, strict=False)
     if pq is None:
         words = _words_to_number(normalize_text(pred))

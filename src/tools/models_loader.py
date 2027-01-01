@@ -246,7 +246,7 @@ class VisionModelsRegistry:
         self._tesseract_ok: bool | None = None
         self._ocr_cache = _LRUCache(cache_size)
         self._sam_cache = _LRUCache(max(4, cache_size // 8))
-        self.stats: dict[str, int] = {"ocr_calls": 0, "ocr_cache_hits": 0, "sam_calls": 0, "sam_cache_hits": 0}
+        self.stats: dict[str, int] = {"ocr_calls": 0, "ocr_cache_hits": 0, "sam_calls": 0, "sam_cache_hits": 0, "ocr_errors": 0}
 
     # ------------------------------------------------------------------ thiết bị
     def effective_device(self) -> str:
@@ -360,7 +360,10 @@ class VisionModelsRegistry:
 
     # ------------------------------------------------------------------ OCR
     def get_easyocr_reader(self) -> Any:
-        """Nạp (một lần) EasyOCR Reader trên GPU nếu có.
+        """Nạp (một lần) EasyOCR Reader trên đúng thiết bị của tool (GPU nếu có).
+
+        EasyOCR bọc model trong `DataParallel` trên MỌI GPU và đòi tham số nằm ở GPU đầu tiên, nên khi tool đặt ở
+        "cuda:1" (Kaggle 2×T4) mọi lần đọc đều lỗi "parameters and buffers on device cuda:0". Gỡ lớp bọc đó.
 
         Returns:
             Đối tượng easyocr.Reader.
@@ -368,15 +371,16 @@ class VisionModelsRegistry:
         if self._easyocr_reader is None:
             import easyocr
 
-            use_gpu = self.effective_device().startswith("cuda")
+            device = self.effective_device()
+            use_gpu = device.startswith("cuda")
+            reader = easyocr.Reader(self.easyocr_langs, gpu=device if use_gpu else False, verbose=False)
             if use_gpu:
-                try:
-                    import torch
-
-                    torch.cuda.set_device(self.effective_device())
-                except Exception:  # noqa: BLE001 - chỉ là gợi ý thiết bị
-                    pass
-            self._easyocr_reader = easyocr.Reader(self.easyocr_langs, gpu=use_gpu, verbose=False)
+                for name in ("detector", "recognizer"):
+                    model = getattr(reader, name, None)
+                    inner = getattr(model, "module", None)  # chỉ DataParallel có `.module`
+                    if inner is not None:
+                        setattr(reader, name, inner.to(device))
+            self._easyocr_reader = reader
         return self._easyocr_reader
 
     def run_ocr(
@@ -434,7 +438,11 @@ class VisionModelsRegistry:
         try:
             return self._run_engine(engine, image, min_confidence)
         except Exception as exc:  # noqa: BLE001 - thiếu binary Tesseract, lỗi CUDA...
-            logger.warning("OCR engine %s lỗi: %s", engine, exc)
+            self.stats["ocr_errors"] += 1
+            if self.stats["ocr_errors"] == 1:  # lỗi lặp lại ở mọi ảnh: in ra một lần để không bị bỏ qua
+                logger.error("OCR engine %s lỗi (các lần sau chỉ ghi cảnh báo): %s", engine, exc)
+            else:
+                logger.warning("OCR engine %s lỗi: %s", engine, exc)
             return []
 
     def _run_engine(self, engine: str, image: Image.Image, min_confidence: float) -> list[OCRDetection]:

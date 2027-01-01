@@ -18,6 +18,10 @@ Khác paper / mở rộng (paper không công bố mã):
 - `compute_bar_height` giữ dấu cho cột âm và xử lý trục không bắt đầu từ 0.
 - Nhãn trục không đọc được bằng OCR nhưng là số (ví dụ năm 2015 không in trên trục) được định vị
   bằng nội suy ngược từ `axis_localizer`.
+- Nhãn trục x nghiêng 45° / dọc 90°: OCR thêm trên dải trục đã xoay thẳng (`_rotated_words`).
+- Bố cục ngầm (src/tools/layout.py): mốc trục từ metadata cho biết biểu đồ cột ngang (model hay quên khai
+  `bar_orientation`); khi OCR không đọc được nhãn, get_bar dựng lưới cột đều và suy vị trí theo thứ tự nhãn.
+- `get_bar` báo lỗi (không trả None, không trả cột ở xa nhãn) để agent đổi tham số thay vì tính trên cột sai.
 - `get_radial` trả về `RadialSegment` (in ra như hộp (x, y, w, h), có kèm contour) để dùng trực tiếp
   cho `analyze_radial_geometry`; `analyze_radial_geometry` nhận thêm `ticker_label` (bán kính theo
   hướng một trục của radar) và `center`/`r_outer` để agent tự hiệu chỉnh khi nhìn ảnh kiểm chứng.
@@ -57,14 +61,16 @@ from src.tools.image_utils import (
     rectangularity,
     to_rgb_array,
 )
+from src.tools.layout import layout_box, layout_tickers
 from src.tools.models_loader import get_vision_registry
-from src.tools.text_utils import parse_tick_value
+from src.tools.text_utils import compact_label, fuzzy_score, looks_like_year, parse_tick_value
 from src.tools.tracing import chart_tool, emit_visual
 from src.tools.universal_tools import (
     axis_localizer,
     filter_masks,
     find_text_boxes,
     interpolate_pixel_to_value,
+    number_lang_hint,
     value_to_pixel,
 )
 
@@ -74,34 +80,128 @@ Box = tuple[int, int, int, int]  # (x, y, w, h)
 # =============================================================================
 # Hàm phụ trợ
 # =============================================================================
-_MONTH_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[/\-]\s*(\d{4}|\d{2})(?!\d)")
+_MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+# "May-24", "March 2024" | "T4.24", "Th4/2024" | "04/2025", "2-23" (dạng số thuần không nhận dấu chấm: "1.25" là số)
+_MONTH_RE = re.compile(
+    r"(?<![\w.,])(?:(?P<en>" + "|".join(_MONTH_NAMES) + r")(?:uary|ruary|ch|il|e|y|ust|tember|t|ober|ember)?"
+    r"\s*[-/'’.]?\s*|th?\s*(?P<vi>\d{1,2})\s*[./\-]\s*|(?P<num>\d{1,2})\s*[/\-]\s*)"
+    r"(?P<year>\d{4}|\d{2})(?![.,]?\d)",
+    re.IGNORECASE,
+)
+# Góc xoay (PIL: âm = theo chiều kim đồng hồ) đưa nhãn nghiêng 45° và dọc 90° (đọc từ dưới lên) về nằm ngang
+_ROTATIONS = (-45, -90)
+# Điểm neo trên chữ đã xoay thẳng: nhãn nghiêng có đầu cuối sát trục hơn nên neo lệch về cuối
+_ANCHOR = 0.65
 
 
-def _month_index(month: str, year: str) -> int | None:
-    """Số thứ tự tháng tính liên tục qua các năm; None nếu tháng không hợp lệ.
+@dataclass
+class _Word:
+    """Một vùng chữ đọc được trên dải trục đã xoay, quy về tọa độ ảnh gốc (nội bộ)."""
+
+    text: str
+    x: float
+    y: float
+    bbox: tuple[int, int, int, int]
+
+
+def _month_index(match: re.Match[str]) -> int | None:
+    """Số thứ tự tháng tính liên tục qua các năm của một khớp `_MONTH_RE`; None nếu tháng không hợp lệ.
 
     Args:
-        month: Chuỗi tháng ("02").
-        year: Chuỗi năm 2 hoặc 4 chữ số ("23", "2023").
+        match: Khớp của `_MONTH_RE`.
 
     Returns:
         year * 12 + (month - 1), năm 2 chữ số hiểu là 20xx.
     """
-    m, y = int(month), int(year)
-    if not 1 <= m <= 12:
+    name = match.group("en")
+    month = _MONTH_NAMES.index(name.lower()) + 1 if name else int(match.group("vi") or match.group("num"))
+    year = int(match.group("year"))
+    if not 1 <= month <= 12:
         return None
-    return (y + 2000 if y < 100 else y) * 12 + m - 1
+    return (year + 2000 if year < 100 else year) * 12 + month - 1
 
 
-def _interpolate_month_tick(image: Image.Image, label: str, axis: str, region: tuple[int, int, int, int]) -> float | None:
-    """Vị trí của một mốc tháng không in trên trục (trục chỉ ghi cách tháng), suy từ các nhãn tháng đọc được.
+def _label_matches(label: str, text: str) -> bool:
+    """Chữ OCR `text` có thể là nhãn `label` không: đủ dài và chứa đúng dãy chữ số.
 
-    Khớp đường thẳng "số thứ tự tháng -> pixel" (bền với vài nhãn OCR đọc sai); chỉ ngoại suy tối đa một
-    khoảng cách nhãn.
+    So khớp mờ chấm cả khớp một phần, nên "Ngành" đạt điểm cao với "Ngành Hóa chất"; chặn bằng độ dài.
+
+    Args:
+        label: Nhãn cần tìm.
+        text: Chữ OCR.
+
+    Returns:
+        True nếu không mâu thuẫn.
+    """
+    digits = "".join(re.findall(r"\d+", label))
+    return (len(compact_label(text)) >= 0.6 * len(compact_label(label))
+            and digits in "".join(re.findall(r"\d+", text)))
+
+
+def _unrotate(point: tuple[float, float], angle: float, rotated: tuple[int, int],
+              original: tuple[int, int]) -> tuple[float, float]:
+    """Quy một điểm trên ảnh đã `rotate(angle, expand=True)` về tọa độ ảnh trước khi xoay.
+
+    Args:
+        point: Điểm (x, y) trên ảnh đã xoay.
+        angle: Góc đã dùng (độ, quy ước PIL).
+        rotated: Kích thước ảnh đã xoay.
+        original: Kích thước ảnh trước khi xoay.
+
+    Returns:
+        Điểm (x, y) trên ảnh gốc.
+    """
+    theta = math.radians(angle)
+    dx, dy = point[0] - rotated[0] / 2.0, point[1] - rotated[1] / 2.0
+    return (original[0] / 2.0 + dx * math.cos(theta) - dy * math.sin(theta),
+            original[1] / 2.0 + dx * math.sin(theta) + dy * math.cos(theta))
+
+
+def _rotated_words(image: Image.Image, region: tuple[int, int, int, int]) -> list[_Word]:
+    """OCR dải nhãn trục sau khi xoay cho chữ nghiêng/dọc nằm ngang (cả engine chính và dự phòng).
 
     Args:
         image: Ảnh biểu đồ.
-        label: Nhãn cần tìm, dạng mm/yy hoặc mm/yyyy.
+        region: Dải sát trục x (x1, y1, x2, y2).
+
+    Returns:
+        Danh sách vùng chữ ở tọa độ ảnh gốc, (x, y) là điểm neo phía sát trục.
+    """
+    reg = get_vision_registry()
+    crop = image.crop(region).convert("RGB")
+    scale = 2
+    big = crop.resize((crop.width * scale, crop.height * scale), Image.LANCZOS)
+    out: list[_Word] = []
+    for angle in _ROTATIONS:
+        rot = big.rotate(angle, expand=True, resample=Image.BICUBIC, fillcolor=(255, 255, 255))
+        dets = list(reg.run_ocr(rot, level="line"))
+        if getattr(reg, "ocr_fallback", None):
+            try:
+                dets += reg.run_ocr(rot, engine=reg.ocr_fallback, level="line")
+            except Exception:  # noqa: BLE001 - engine dự phòng không dùng được thì còn engine chính
+                pass
+
+        def back(x: float, y: float) -> tuple[float, float]:
+            ox, oy = _unrotate((x, y), angle, rot.size, big.size)
+            return region[0] + ox / scale, region[1] + oy / scale
+
+        for d in dets:
+            x1, y1, x2, y2 = d.bbox
+            ax, ay = back(x1 + _ANCHOR * (x2 - x1), (y1 + y2) / 2.0)
+            xs, ys = zip(*(back(x, y) for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))))
+            out.append(_Word(d.text, ax, ay, (int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys)))))
+    return out
+
+
+def _interpolate_month_tick(image: Image.Image, label: str, axis: str, region: tuple[int, int, int, int]) -> float | None:
+    """Vị trí của một mốc tháng không đọc được (trục chỉ ghi cách tháng, OCR sót), suy từ các nhãn tháng khác.
+
+    Khớp đường thẳng "số thứ tự tháng -> pixel" (bền với vài nhãn OCR đọc sai); chỉ ngoại suy tối đa một
+    khoảng cách nhãn. Trục x không đọc được ngang thì dùng chữ đọc trên dải đã xoay.
+
+    Args:
+        image: Ảnh biểu đồ.
+        label: Nhãn cần tìm (mm/yy, May-24, T4.24...).
         axis: "x" hoặc "y".
         region: Dải sát trục (x1, y1, x2, y2) để lấy nhãn.
 
@@ -109,7 +209,7 @@ def _interpolate_month_tick(image: Image.Image, label: str, axis: str, region: t
         Tọa độ dọc theo trục, hoặc None nếu nhãn không phải tháng hay không đủ căn cứ.
     """
     wanted = _MONTH_RE.fullmatch(label.strip())
-    target = _month_index(*wanted.groups()) if wanted else None
+    target = _month_index(wanted) if wanted else None
     if target is None:
         return None
     ticks: dict[int, float] = {}
@@ -119,10 +219,17 @@ def _interpolate_month_tick(image: Image.Image, label: str, axis: str, region: t
         if not (region[0] <= cx <= region[2] and region[1] <= cy <= region[3]):
             continue
         for m in _MONTH_RE.finditer(det.text):  # một hộp OCR có thể gộp nhiều nhãn
-            index = _month_index(*m.groups())
+            index = _month_index(m)
             if index is not None:
                 frac = (m.start() + m.end()) / 2.0 / len(det.text)
                 ticks[index] = x1 + (x2 - x1) * frac if axis == "x" else cy
+    if len(ticks) < 2 and axis == "x":
+        ticks = {}  # không trộn hai cách đọc: điểm neo của chữ xoay lệch khác tâm chữ ngang
+        for word in _rotated_words(image, region):
+            found = list(_MONTH_RE.finditer(word.text))
+            index = _month_index(found[0]) if len(found) == 1 else None
+            if index is not None:
+                ticks[index] = word.x
     if len(ticks) < 2:
         return None
     idx = np.array(sorted(ticks), dtype=float)
@@ -141,6 +248,22 @@ def _interpolate_month_tick(image: Image.Image, label: str, axis: str, region: t
     return position if 0 <= position < (image.width if axis == "x" else image.height) else None
 
 
+def _first_of_repeated(found: list[tuple[float, str, float, Any]]) -> tuple[float, Any, int]:
+    """Trong các khớp (điểm, chữ, vị trí, hộp) chọn điểm cao nhất; nhãn lặp (J-20 của tháng 1, 6, 7) lấy cái đầu trục.
+
+    Args:
+        found: Các khớp, không rỗng.
+
+    Returns:
+        (vị trí, hộp, số lần nhãn đó xuất hiện ở các chỗ khác nhau).
+    """
+    top = max(found, key=lambda f: f[0])
+    same = sorted((f for f in found if f[0] >= top[0] - 0.5 and compact_label(f[1]) == compact_label(top[1])),
+                  key=lambda f: f[2])
+    places = 1 + sum(b[2] - a[2] > 12 for a, b in zip(same, same[1:]))
+    return same[0][2], same[0][3], places
+
+
 def _locate_ticker(
     image: Image.Image,
     ticker_label: str,
@@ -150,9 +273,10 @@ def _locate_ticker(
     """Định vị một nhãn trục (ví dụ "2020", "Q3", "Region C") trên ảnh.
 
     Thứ tự thử: (1) OCR + so khớp mờ trong dải sát trục; (2) OCR toàn ảnh với ngưỡng chặt hơn;
-    (3) nếu nhãn là tháng (mm/yy) không in trên trục: nội suy vị trí từ các nhãn tháng khác;
-    (4) nếu nhãn là số: định vị trục bằng `axis_localizer` rồi nội suy ngược giá trị -> pixel.
-    Ở (1) và (2), chữ khớp mờ phải chứa đúng dãy chữ số của nhãn ("02/23" không được nhận "01/23").
+    (3) trục x: OCR dải trục đã xoay (nhãn nghiêng/dọc); (4) nếu nhãn là tháng: nội suy vị trí từ các
+    nhãn tháng khác; (5) nếu nhãn là số: định vị trục bằng `axis_localizer` rồi nội suy ngược giá trị -> pixel.
+    Khớp mờ phải đủ dài và chứa đúng dãy chữ số ("02/23" không được nhận "01/23", "Ngành" không phải
+    "Ngành Hóa chất").
 
     Args:
         image: Ảnh biểu đồ.
@@ -169,20 +293,32 @@ def _locate_ticker(
     w, h = image.size
     t = max(axis_threshold, 0.3)
     region = (0, int(h * (1 - t)), w, h) if axis == "x" else (0, 0, int(w * max(t, 0.35)), h)
-    digits = "".join(re.findall(r"\d+", str(ticker_label)))
-    matches: list = []
-    for area, min_score in ((region, 80), (None, 88)):
-        matches = [m for m in find_text_boxes(image, str(ticker_label), region=area, min_score=min_score)
-                   if digits in "".join(re.findall(r"\d+", m.text))]
-        if matches:
-            best = matches[0]
-            return (best.center[0] if axis == "x" else best.center[1]), best.bbox, "ocr"
+    label = str(ticker_label)
 
-    position = _interpolate_month_tick(image, str(ticker_label), axis, region)
+    def repeated(how: str, places: int) -> str:
+        return how if places == 1 else f"{how} (label appears {places} times, first one used)"
+
+    for area, min_score in ((region, 80), (None, 88)):
+        found = [(m.score, m.text, m.center[0] if axis == "x" else m.center[1], m.bbox)
+                 for m in find_text_boxes(image, label, region=area, min_score=min_score)
+                 if _label_matches(label, m.text)]
+        if found:
+            position, bbox, places = _first_of_repeated(found)
+            return position, bbox, repeated("ocr", places)
+
+    if axis == "x":
+        found = [(score, word.text, word.x, word.bbox) for word in _rotated_words(image, region)
+                 if (score := fuzzy_score(label, word.text)) >= 80 and _label_matches(label, word.text)
+                 and len(compact_label(word.text)) <= 1.6 * len(compact_label(label)) + 1]  # chữ gộp nhiều nhãn
+        if found:
+            position, bbox, places = _first_of_repeated(found)
+            return position, bbox, repeated("rotated_ocr", places)
+
+    position = _interpolate_month_tick(image, label, axis, region)
     if position is not None:
         return position, None, "month_interpolation"
 
-    value = parse_tick_value(str(ticker_label))
+    value = parse_tick_value(label, number_lang_hint())
     if value is not None:
         try:
             vals, pix = axis_localizer(image, axis=axis, axis_threshold=max(axis_threshold, 0.2))
@@ -249,10 +385,62 @@ def _rect_candidates_from_mask(mask: np.ndarray, arr: np.ndarray, min_area: int,
     return out
 
 
+def _bar_min_area(arr: np.ndarray) -> int:
+    """Diện tích tối thiểu của một ứng viên cột.
+
+    Args:
+        arr: Ảnh RGB dạng mảng.
+
+    Returns:
+        Số pixel.
+    """
+    return max(12, int(0.00003 * arr.shape[0] * arr.shape[1]))
+
+
+def _color_bar_candidates(arr: np.ndarray, min_area: int) -> list[_Candidate]:
+    """Mọi khối chữ nhật theo 24 màu phổ biến nhất (bỏ chữ/trục đen và đường lưới xám mảnh).
+
+    Args:
+        arr: Ảnh RGB dạng mảng.
+        min_area: Diện tích tối thiểu.
+
+    Returns:
+        Danh sách ứng viên.
+    """
+    fg = foreground_mask(arr, tolerance=40)
+    cands: list[_Candidate] = []
+    quant = (arr // 16).astype(np.int32)
+    keys = quant[..., 0] * 256 + quant[..., 1] * 16 + quant[..., 2]
+    vals, counts = np.unique(keys[fg], return_counts=True)
+    for k in vals[np.argsort(-counts)][:24]:
+        cands.extend(_rect_candidates_from_mask((keys == k) & fg, arr, min_area, 0.75))
+    return [
+        c for c in cands
+        if not (is_grayish(c.rgb) and (max(c.rgb) < 90 or min(c.bbox[2], c.bbox[3]) <= 4))
+    ]
+
+
+def _iou(a: Box, b: Box) -> float:
+    """IoU của hai hộp (x, y, w, h).
+
+    Args:
+        a: Hộp thứ nhất.
+        b: Hộp thứ hai.
+
+    Returns:
+        Giá trị 0..1.
+    """
+    w = max(0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    h = max(0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    union = a[2] * a[3] + b[2] * b[3] - w * h
+    return w * h / union if union else 0.0
+
+
 def _bar_candidates(
     image: Image.Image,
     rgb_of_interest: tuple[int, int, int] | None,
     segmentation_model: str,
+    vertical: bool = True,
     color_tolerance: float = 32.0,
 ) -> tuple[list[_Candidate], str]:
     """Tìm các ứng viên cột trên ảnh.
@@ -261,6 +449,7 @@ def _bar_candidates(
         image: Ảnh biểu đồ.
         rgb_of_interest: Màu cột cần tìm (None = mọi cột).
         segmentation_model: "SAM" hoặc "color".
+        vertical: True với cột đứng (hướng nối lại cột bị đường vẽ đè cắt đôi).
         color_tolerance: Ngưỡng khoảng cách màu.
 
     Returns:
@@ -268,10 +457,14 @@ def _bar_candidates(
     """
     arr = to_rgb_array(image)
     h, w = arr.shape[:2]
-    min_area = max(12, int(0.00003 * h * w))
+    min_area = _bar_min_area(arr)
     if rgb_of_interest is not None:
         mask = color_mask(arr, rgb_of_interest, color_tolerance)
-        mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)).astype(bool)
+        mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+        # Đường/điểm vẽ đè lên cột (biểu đồ kết hợp) cắt cột thành hai mảnh: đóng khe dọc theo chiều cột
+        gap = max(3, int(round(0.02 * (h if vertical else w)))) | 1  # kernel lẻ: không làm lệch mép cột
+        kernel = np.ones((gap, 1) if vertical else (1, gap), np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel).astype(bool)
         return _rect_candidates_from_mask(mask, arr, min_area), f"color components of RGB {tuple(rgb_of_interest)}"
 
     reg = get_vision_registry()
@@ -285,17 +478,11 @@ def _bar_candidates(
             if rectangularity(m["area"], bbox) < 0.7:
                 continue
             cands.append(_Candidate(bbox=bbox, area=m["area"], rgb=dominant_color(arr[m["segmentation"]], exclude=[bg]) or (0, 0, 0)))
-        return cands, "SAM masks"
+        # SAM hay sót cột mảnh (rồi tool chọn nhầm hộp chữ): bù bằng các khối màu phẳng SAM chưa có
+        cands += [c for c in _color_bar_candidates(arr, min_area) if all(_iou(c.bbox, o.bbox) < 0.5 for o in cands)]
+        return cands, "SAM + color segmentation"
 
-    fg = foreground_mask(arr, tolerance=40)
-    cands = []
-    quant = (arr // 16).astype(np.int32)
-    keys = quant[..., 0] * 256 + quant[..., 1] * 16 + quant[..., 2]
-    vals, counts = np.unique(keys[fg], return_counts=True)
-    for k in vals[np.argsort(-counts)][:24]:
-        cands.extend(_rect_candidates_from_mask((keys == k) & fg, arr, min_area, 0.75))
-    cands = [c for c in cands if not (is_grayish(c.rgb) and max(c.rgb) < 90)]  # bỏ chữ/trục đen
-    return cands, "color segmentation (no SAM)"
+    return _color_bar_candidates(arr, min_area), "color segmentation (no SAM)"
 
 
 def _drop_legend_like(cands: list[_Candidate], vertical: bool) -> list[_Candidate]:
@@ -415,6 +602,129 @@ def compute_segment_area(
 # =============================================================================
 # 2-3. get_bar, compute_bar_height (Bar, Histogram, Combination)
 # =============================================================================
+def _value_axis_is_x(image: Image.Image) -> bool:
+    """Theo mốc trục của metadata, giá trị nằm trên trục x (biểu đồ cột ngang) hay không.
+
+    Chỉ kết luận khi chắc: mốc x đều là số, có 0/số âm/phần trăm, không phải dãy năm, còn trục y không phải số.
+
+    Args:
+        image: Ảnh biểu đồ.
+
+    Returns:
+        True nếu là cột ngang.
+    """
+    x_tickers, y_tickers = layout_tickers("x", image), layout_tickers("y", image)
+    lang_hint = number_lang_hint()
+    values = [parse_tick_value(t, lang_hint) for t in x_tickers]
+    if len(values) < 3 or any(v is None for v in values) or all(looks_like_year(v) for v in values):
+        return False
+    if min(values) > 0 and not any("%" in t for t in x_tickers):
+        return False
+    numeric_y = sum(parse_tick_value(t, lang_hint) is not None for t in y_tickers)
+    return not y_tickers or 2 * numeric_y < len(y_tickers)
+
+
+def _grid_position(cands: list[_Candidate], count: int, index: int, vertical: bool) -> float | None:
+    """Vị trí hạng mục thứ `index` trên lưới cột cách đều, khi lưới có đúng `count` vị trí.
+
+    Cột tìm được thường có mảng thừa (không nằm trên lưới, hẹp/rộng khác thường) và cột sót (giá trị gần 0),
+    nên không đếm thẳng mà khớp lưới rồi đếm số vị trí từ cột đầu tới cột cuối.
+
+    Args:
+        cands: Ứng viên cột (mọi màu).
+        count: Số mốc trục hạng mục.
+        index: Thứ tự mốc cần tìm (từ 0).
+        vertical: True với cột đứng.
+
+    Returns:
+        Tọa độ tâm dọc theo trục, hoặc None nếu không đủ căn cứ.
+    """
+    if len(cands) < 2:
+        return None
+    axis = 0 if vertical else 1
+    typical = float(np.median([c.bbox[axis + 2] for c in cands if c.area >= np.median([x.area for x in cands])]))
+    spans = sorted((c.bbox[axis], c.bbox[axis] + c.bbox[axis + 2]) for c in cands
+                   if 0.6 * typical <= c.bbox[axis + 2] <= 1.6 * typical)
+    groups: list[list[float]] = []  # đoạn cột chồng và các cột sát nhau của một hạng mục gộp làm một
+    for start, end in spans:
+        if groups and start <= groups[-1][1] + max(2.0, 0.25 * typical):
+            groups[-1][1] = max(groups[-1][1], end)
+        else:
+            groups.append([start, end])
+    centers = np.array([(a + b) / 2.0 for a, b in groups])
+    if len(centers) < 2:
+        return None
+    pitch = float(np.median(np.diff(centers)))
+
+    def on_grid(anchor: float) -> np.ndarray:
+        offset = centers - anchor
+        return np.abs(offset - np.round(offset / pitch) * pitch) <= 0.15 * pitch
+
+    anchor = max(centers, key=lambda a: int(on_grid(a).sum()))
+    inliers = centers[on_grid(anchor)]
+    k = np.round((inliers - anchor) / pitch)
+    k -= k.min()
+    if len(np.unique(k)) < max(2, math.ceil(0.7 * count)) or int(k.max()) + 1 != count:
+        return None
+    slope, offset = np.polyfit(k, inliers, 1)
+    return float(slope * index + offset)
+
+
+def _position_from_tick_order(image: Image.Image, label: str) -> float | None:
+    """Tâm cột của nhãn `label` suy từ thứ tự mốc trục x trong metadata (khi OCR không đọc được nhãn).
+
+    Chỉ áp cho cột đứng: thứ tự mốc của trục x là trái -> phải, còn trục y của cột ngang không chắc chiều.
+
+    Args:
+        image: Ảnh biểu đồ.
+        label: Nhãn cần tìm, phải trùng một mốc của metadata.
+
+    Returns:
+        Hoành độ tâm, hoặc None nếu không đủ căn cứ.
+    """
+    keys = [compact_label(t) for t in layout_tickers("x", image)]
+    key = compact_label(label)
+    if len(keys) < 3 or not key or key not in keys:
+        return None
+    arr = to_rgb_array(image)
+    cands = _color_bar_candidates(arr, _bar_min_area(arr))
+    legend = layout_box("legend", image)
+    if legend is not None:
+        cands = [c for c in cands if not (legend[0] <= c.cx <= legend[2] and legend[1] <= c.cy <= legend[3])]
+    return _grid_position(_drop_legend_like(cands, True), len(keys), keys.index(key), True)
+
+
+def _outside_label_row(cands: list[_Candidate], label_box: Any, size: tuple[int, int], vertical: bool) -> list[_Candidate]:
+    """Bỏ ứng viên nằm trọn trong hàng/cột chữ của trục (nét chữ nhãn hay bị nhận là cột).
+
+    Args:
+        cands: Ứng viên cột.
+        label_box: Hộp chữ của nhãn (xyxy).
+        size: Kích thước ảnh.
+        vertical: True với cột đứng.
+
+    Returns:
+        Ứng viên còn lại; nguyên danh sách nếu hộp nhãn không nằm ở dải trục.
+    """
+    W, H = size
+    x1, y1, x2, y2 = label_box
+    if vertical:
+        return cands if (y1 + y2) / 2 < 0.7 * H else [c for c in cands if c.bbox[1] < y1 - 2]
+    return cands if (x1 + x2) / 2 > 0.35 * W else [c for c in cands if c.bbox[0] + c.bbox[2] > x2 + 2]
+
+
+def _color_text(rgb: Any) -> str:
+    """Màu dạng "(r, g, b)" để đưa vào thông báo lỗi.
+
+    Args:
+        rgb: Bộ màu.
+
+    Returns:
+        Chuỗi.
+    """
+    return str(tuple(int(v) for v in rgb[:3]))
+
+
 @chart_tool("chart_specific")
 def get_bar(
     image: Image.Image,
@@ -425,8 +735,8 @@ def get_bar(
 ) -> Box | None:
     """Tìm hộp bao (x, y, w, h) của cột khớp màu và/hoặc nhãn trục.
 
-    Phân đoạn các vùng cột, lọc theo màu nếu có, định vị nhãn trục bằng OCR nếu có, rồi chọn cột
-    gần nhãn nhất (cột đứng: gần theo x; cột ngang: gần theo y).
+    Phân đoạn các vùng cột, lọc theo màu nếu có, định vị nhãn trục nếu có, rồi chọn cột chứa nhãn
+    (cột đứng: theo x; cột ngang: theo y), không có thì cột gần nhãn nhất.
 
     Args:
         image: Ảnh biểu đồ (nên đã clean_chart_image).
@@ -434,35 +744,82 @@ def get_bar(
         ticker_label: Nhãn trục của cột (ví dụ "2020", "March", "Region C").
         segmentation_model: "SAM" (mặc định) hoặc "color".
         bar_orientation: "vertical", "horizontal" hoặc "vertical-right" (cột đọc theo trục y phải).
+            "vertical" được đổi thành "horizontal" khi mốc trục của metadata cho thấy giá trị nằm trên trục x.
 
     Returns:
-        Hộp (x, y, w, h) của cột tìm được, hoặc None nếu không có ứng viên nào.
+        Hộp (x, y, w, h) của cột tìm được.
+
+    Raises:
+        ValueError: Nếu không có cột nào đúng màu, không định vị được nhãn, hoặc cột gần nhất ở xa nhãn.
     """
     image = ensure_pil(image)
+    note = ""
+    if bar_orientation == "vertical" and _value_axis_is_x(image):
+        bar_orientation = "horizontal"
+        note = "\nNOTE: values are on the x-axis, treated as horizontal bars."
     vertical = bar_orientation in ("vertical", "vertical-right")
-    cands, method = _bar_candidates(image, rgb_of_interest, segmentation_model)
+    cands, method = _bar_candidates(image, rgb_of_interest, segmentation_model, vertical)
     cands = _drop_legend_like(cands, vertical)
+
+    def all_colors() -> list[_Candidate]:
+        arr = to_rgb_array(image)
+        return _color_bar_candidates(arr, _bar_min_area(arr))
+
+    def fail(message: str, boxes: list[_Candidate]) -> None:
+        emit_visual(add_caption_banner(_draw_boxes(image, [c.bbox for c in boxes], None),
+                                       f"get_bar ({method}): NO bar selected", 13), "get_bar")
+        raise ValueError(message)
+
     if not cands:
-        emit_visual(add_caption_banner(image, f"get_bar: NO bar candidates found ({method})."), "get_bar")
-        return None
+        seen: list[str] = []
+        for c in sorted(all_colors(), key=lambda c: -c.area):
+            if _color_text(c.rgb) not in seen:
+                seen.append(_color_text(c.rgb))
+        wanted = f" màu {_color_text(rgb_of_interest)}" if rgb_of_interest is not None else ""
+        fail(f"get_bar: không tìm thấy cột nào{wanted}. Màu cột tìm được trên ảnh: {seen[:8]}.", [])
 
     label_box = None
     line = None
-    note = ""
     if ticker_label is not None:
-        center, label_box, how = _locate_ticker(image, str(ticker_label), "x" if vertical else "y")
-        key = (lambda c: abs(c.cx - center)) if vertical else (lambda c: abs(c.cy - center))
-        chosen = min(cands, key=lambda c: (round(key(c), 0), -c.area))
-        thick = np.median([c.bbox[2] if vertical else c.bbox[3] for c in cands])
-        if key(chosen) > max(1.0 * thick, 0.05 * (image.width if vertical else image.height)):
-            note = f"\nWARNING: closest bar is {key(chosen):.0f}px away from label '{ticker_label}'."
+        label = str(ticker_label)
+        try:
+            center, label_box, how = _locate_ticker(image, label, "x" if vertical else "y")
+        except ValueError:
+            center = _position_from_tick_order(image, label) if vertical else None
+            if center is None:
+                raise
+            how = "metadata tick order (label NOT read by OCR, check the picture)"
+        if label_box is not None and how.startswith("ocr"):
+            cands = _outside_label_row(cands, label_box, image.size, vertical)
+        axis = 0 if vertical else 1
+        dim = image.width if vertical else image.height
+
+        def dist(c: _Candidate) -> float:
+            return abs((c.cx if vertical else c.cy) - center)
+
+        if not cands:
+            fail(f"get_bar: không có cột nào tại nhãn '{label}'.", [])
+        thick = float(np.median([c.bbox[axis + 2] for c in cands]))
+        covering = [c for c in cands if dist(c) <= 0.5 * c.bbox[axis + 2] <= thick]
+        chosen = max(covering, key=lambda c: c.area) if covering else min(cands, key=lambda c: (round(dist(c), 0), -c.area))
+        allowed = max(thick, 0.05 * dim)
+        if dist(chosen) > allowed:
+            here = [c for c in all_colors() if dist(c) <= 0.5 * c.bbox[axis + 2]]
+            if rgb_of_interest is not None and here:
+                other = _color_text(max(here, key=lambda c: c.area).rgb)
+                hint = f"Cột đứng đúng tại nhãn có màu {other}; truyền màu đó hoặc bỏ rgb_of_interest."
+            else:
+                hint = "Giá trị tại nhãn này có thể bằng 0 (hoặc cột quá nhỏ), hoặc sai bar_orientation."
+            wanted = f" màu {_color_text(rgb_of_interest)}" if rgb_of_interest is not None else ""
+            fail(f"get_bar: không có cột{wanted} tại nhãn '{label}' (cột gần nhất cách {dist(chosen):.0f}px). {hint}",
+                 cands)
         w, h = image.size
         line = ((center, 0), (center, h)) if vertical else ((0, center), (w, center))
-        note = f" | label '{ticker_label}' via {how} at {center:.0f}px" + note
+        note = f" | label '{label}' via {how} at {center:.0f}px" + note
     else:
         chosen = max(cands, key=lambda c: c.area)
         if len(cands) > 1:
-            note = f"\nNOTE: {len(cands)} candidates, returned the largest; pass ticker_label to disambiguate."
+            note += f"\nNOTE: {len(cands)} candidates, returned the largest; pass ticker_label to disambiguate."
 
     vis = _draw_boxes(image, [c.bbox for c in cands], chosen.bbox, label_box, line)
     emit_visual(
@@ -492,8 +849,9 @@ def compute_bar_height(
 
     Args:
         image: Ảnh biểu đồ.
-        bar_of_interest: Hộp (x, y, w, h) từ get_bar.
+        bar_of_interest: Hộp (x, y, w, h) từ get_bar (hoặc một mask có khóa "bbox").
         bar_orientation: "vertical" (trục y trái), "vertical-right" (trục y phải), "horizontal" (trục x).
+            "vertical" được đổi thành "horizontal" khi mốc trục của metadata cho thấy giá trị nằm trên trục x.
         axis_threshold: Tỉ lệ ảnh quét tìm mốc trục.
         x_axis_tickers: Mốc trục x đọc sẵn (dùng cho cột ngang).
         y_axis_tickers: Mốc trục y đọc sẵn (dùng cho cột đứng).
@@ -507,9 +865,13 @@ def compute_bar_height(
         ValueError: Nếu `bar_of_interest` rỗng hoặc hướng cột không hợp lệ.
     """
     image = ensure_pil(image)
+    if isinstance(bar_of_interest, dict):  # agent hay đưa thẳng một mask của segment_and_mark
+        bar_of_interest = bar_of_interest.get("bbox")
     if bar_of_interest is None:
         raise ValueError("bar_of_interest là None: get_bar không tìm thấy cột. Hãy kiểm tra màu/nhãn trục.")
     x, y, w, h = (int(v) for v in bar_of_interest)
+    if bar_orientation == "vertical" and _value_axis_is_x(image):
+        bar_orientation = "horizontal"
     if bar_orientation in ("vertical", "vertical-right"):
         axis = "y" if bar_orientation == "vertical" else "right_y"
         vals, pix = axis_localizer(image, axis=axis, axis_threshold=max(axis_threshold, 0.15), axis_tickers=y_axis_tickers)

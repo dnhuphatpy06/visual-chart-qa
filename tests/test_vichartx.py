@@ -88,3 +88,16 @@ def test_vi_empty_prediction_and_evaluate():
         dict(sample_id="y_co_so_lieu_count", lang="vi", prediction="4", label="3"),
     ]
     assert evaluate_predictions(rows)["overall_accuracy"] == 50.0
+
+
+def test_vi_period_code_answers_year_and_filler_words() -> None:
+    """"J-21" trả lời câu hỏi "năm nào"; từ đệm "ở" không làm sai đáp án chữ."""
+    from src.evaluation.vichartx import score_vi
+
+    def ok(pred: str, label: str) -> bool:
+        return score_vi(pred, label, 0.05, intent="extremum_rank")[0]
+
+    assert ok("J-21", "2021") and ok("T1.21", "2021") and ok("01/2021", "2021")
+    assert not ok("J-22", "2021") and not ok("1.21", "2021") and not ok("21", "2021")
+    assert ok("Non mall ở Q4.2025", "Non mall Q4.2025")
+    assert not ok("Mall ở Q4.2025", "Non mall Q4.2025")

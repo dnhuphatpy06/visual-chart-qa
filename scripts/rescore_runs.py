@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import re
 import shutil
 import sys
@@ -88,7 +89,7 @@ def rescore_run(root: Path, name: str, tol: float, cfg: dict) -> dict:
 
     changes_dir = root / "rescore_changes"
     changes_dir.mkdir(exist_ok=True)
-    with (changes_dir / f"{name}.csv").open("w", encoding="utf-8-sig", newline="") as f:
+    with (changes_dir / f"{Path(name).name}.csv").open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["sample_id", "intent", "label", "prediction", "old_correct", "new_correct", "answer_type"])
         w.writeheader()
         w.writerows(sorted(changes, key=lambda c: (c["intent"] or "", c["new_correct"], c["sample_id"])))
@@ -182,7 +183,9 @@ def main() -> None:
     p.add_argument("--runs", nargs="+", required=True, help="Tên thư mục run.")
     p.add_argument("--tolerance", type=float, default=0.05)
     args = p.parse_args()
-    root = Path(args.root)
+    root = Path(args.root).resolve()
+    if os.name == "nt":  # đường dẫn trace/sao lưu của run lồng nhau vượt 260 ký tự: dùng tiền tố đường dẫn dài
+        root = Path("\\\\?\\" + str(root))
     cfg = load_project_config()
     results = [rescore_run(root, name, args.tolerance, cfg) for name in args.runs]
     (root / "rescore_log.md").write_text(build_log(results, args.tolerance), encoding="utf-8")
