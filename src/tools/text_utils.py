@@ -238,7 +238,7 @@ def _normalize_number_separators(token: str, lang_hint: str | None = None) -> st
 def parse_tick_value(text: str | None, lang_hint: str | None = None) -> float | None:
     """Đọc một nhãn số trên trục (hoặc một đáp án ngắn) thành số thực.
 
-    Hỗ trợ: tiền tệ ($, €, ₫...), phần trăm, hậu tố thang đo (K/M/B, nghìn/triệu/tỷ),
+    Hỗ trợ: tiền tệ ($, €, ₫...), phần trăm, hậu tố "x"/"lần", hậu tố thang đo (K/M/B, nghìn/triệu/tỷ),
     dấu trừ Unicode, số âm kiểu kế toán `(5)`, định dạng số Anh và Việt.
     Không đọc các chuỗi có chữ cái khác ngoài hậu tố thang đo (ví dụ "Q1", "2016-2017").
 
@@ -262,6 +262,8 @@ def parse_tick_value(text: str | None, lang_hint: str | None = None) -> float | 
     if not s:
         return None
 
+    # hậu tố "lần" của tỉ số định giá ("9.0x", "-1.5×", "3 lần") không đổi giá trị
+    s = re.sub(r"(?<=\d)(?:x|×|lần)$", "", s, flags=re.IGNORECASE)
     multiplier = 1.0
     for pattern, mult in _SCALE_SUFFIXES:
         match = pattern.search(s)

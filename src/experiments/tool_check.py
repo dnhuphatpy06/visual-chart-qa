@@ -621,13 +621,14 @@ def _measure(run: _Checker, result: ImageCheck, image: Image.Image, cleaned: Ima
             step = f"nhãn {label!r}"
             boxes = run.call(get_boxplot, step, cleaned, ticker_label=label, boxplot_orientation=orient,
                              check=lambda o: "không tìm thấy hộp" if not o else
-                             (f"{len(o)} đoạn cho một nhãn" if label is not None and len(o) > 2 else None))
+                             (f"{len(o)} phần tử cho một nhãn" if label is not None and len(o) > 2 else None))
             if not boxes:
                 run.skip(compute_boxplot_entity, step, "không có hộp")
                 continue
             values: dict[str, float] = {}
             for entity in ("min", "q1", "median", "q3", "max"):
-                value = run.call(compute_boxplot_entity, f"{step}: {entity}", cleaned, boxes,
+                value = run.call(compute_boxplot_entity, f"{step}: {entity}", cleaned,
+                                 [max(boxes, key=lambda b: b[2] * b[3])],  # mỗi lần một hộp
                                  boxplot_orientation=orient, entity_of_interest=entity,
                                  check=lambda v: _check_in_range(v, main_axis), **tickers)
                 if value is not None:

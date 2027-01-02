@@ -27,7 +27,9 @@ Khác paper / mở rộng (paper không công bố mã):
 - `get_radial` trả về `RadialSegment` (in ra như hộp (x, y, w, h), có kèm contour) để dùng trực tiếp
   cho `analyze_radial_geometry`; `analyze_radial_geometry` nhận thêm `ticker_label` (bán kính theo
   hướng một trục của radar) và `center`/`r_outer` để agent tự hiệu chỉnh khi nhìn ảnh kiểm chứng.
-- `get_boxplot` không bắt buộc `masks`: tự tìm hộp theo màu hoặc theo đường viền chữ nhật.
+- `get_boxplot` không bắt buộc `masks`: tự tìm hộp theo màu hoặc theo đường viền chữ nhật; trả một hộp cho mỗi
+  boxplot, nhận cả marker thoi/tam giác khi lọc theo màu, bỏ marker trong chú giải.
+- `compute_boxplot_entity` thêm đại lượng "mean" (marker trong hộp) và in các điểm ngoại lai (paper không có).
 
 Usage:
     from PIL import Image
@@ -48,6 +50,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from src.tools.boxplot import (are_separate, drop_edge_runs, find_flat_box, find_mean_marker,
+                                find_outliers, group_segments, marker_boxes, run_center, union_box)
 from src.tools.image_utils import (
     HIGHLIGHT_NOTE,
     add_caption_banner,
@@ -272,6 +276,81 @@ def _first_of_repeated(found: list[tuple[float, str, float, Any]]) -> tuple[floa
     return same[0][2], same[0][3], places
 
 
+# chữ OCR hay đọc nhầm thành chữ số trong nhãn trục ("T0" -> "TO", "Th5" -> "Ths")
+_CONFUSABLE = str.maketrans("osil", "0511")
+
+
+def _confusable(text: str) -> str:
+    """Dạng so khớp không phân biệt O/0, S/5, I/l/1."""
+    return compact_label(text).translate(_CONFUSABLE)
+
+
+def _region_words(image: Image.Image, region: tuple[int, int, int, int]) -> list[tuple[str, float, float, tuple]]:
+    """Chữ OCR theo từ trong dải trục, quy về tọa độ ảnh: (chữ, x tâm, y tâm, hộp)."""
+    out = []
+    for det in get_vision_registry().run_ocr(image.crop(region), level="word"):
+        x1, y1, x2, y2 = det.bbox
+        box = (x1 + region[0], y1 + region[1], x2 + region[0], y2 + region[1])
+        out.append((det.text, (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0, box))
+    return out
+
+
+def _confused_ticker(image: Image.Image, label: str, axis: str,
+                     region: tuple[int, int, int, int]) -> tuple[float, tuple[int, int, int, int]] | None:
+    """Nhãn có chữ số mà OCR đọc số thành chữ.
+
+    Args:
+        image: Ảnh biểu đồ.
+        label: Nhãn cần tìm.
+        axis: "x" hoặc "y".
+        region: Dải sát trục.
+
+    Returns:
+        (vị trí, hộp) của khớp đầu trục, hoặc None.
+    """
+    if not re.search(r"\d", label):
+        return None
+    wanted = _confusable(label)
+    found = [((cx, box) if axis == "x" else (cy, box)) for text, cx, cy, box in _region_words(image, region)
+             if _confusable(text) == wanted]
+    return min(found) if found else None
+
+
+def _ordinal_tick(image: Image.Image, label: str, axis: str, region: tuple[int, int, int, int]) -> float | None:
+    """Vị trí của nhãn không đọc được, suy theo thứ tự trong mốc trục của metadata.
+
+    Cần ít nhất 3 nhãn khác đọc được, mỗi nhãn đúng một chỗ, và vị trí tuyến tính theo thứ tự.
+
+    Args:
+        image: Ảnh biểu đồ.
+        label: Nhãn cần tìm.
+        axis: "x" hoặc "y".
+        region: Dải sát trục.
+
+    Returns:
+        Tọa độ dọc trục, hoặc None khi không đủ căn cứ.
+    """
+    keys = [_confusable(t) for t in layout_tickers(axis, image)]
+    wanted = _confusable(label)
+    if keys.count(wanted) != 1:
+        return None
+    seen: dict[int, list[float]] = {}
+    for text, cx, cy, _box in _region_words(image, region):
+        key = _confusable(text)
+        if key and keys.count(key) == 1:
+            seen.setdefault(keys.index(key), []).append(cx if axis == "x" else cy)
+    points = {i: p[0] for i, p in seen.items() if len(p) == 1}
+    if len(points) < 3:
+        return None
+    idx = np.array(sorted(points), dtype=float)
+    pos = np.array([points[int(i)] for i in idx], dtype=float)
+    slope, offset = np.polyfit(idx, pos, 1)
+    if abs(slope) < 1 or np.abs(slope * idx + offset - pos).max() > 0.25 * abs(slope):
+        return None
+    position = float(slope * keys.index(wanted) + offset)
+    return position if 0 <= position < (image.width if axis == "x" else image.height) else None
+
+
 def _locate_ticker(
     image: Image.Image,
     ticker_label: str,
@@ -281,8 +360,9 @@ def _locate_ticker(
     """Định vị một nhãn trục (ví dụ "2020", "Q3", "Region C") trên ảnh.
 
     Thứ tự thử: (1) OCR + so khớp mờ trong dải sát trục; (2) OCR toàn ảnh với ngưỡng chặt hơn;
-    (3) trục x: OCR dải trục đã xoay (nhãn nghiêng/dọc); (4) nếu nhãn là tháng: nội suy vị trí từ các
-    nhãn tháng khác; (5) nếu nhãn là số: định vị trục bằng `axis_localizer` rồi nội suy ngược giá trị -> pixel.
+    (3) trục x: OCR dải trục đã xoay (nhãn nghiêng/dọc); (4) nhãn có chữ số mà OCR nhầm O/0, S/5, I/1;
+    (5) nếu nhãn là tháng: nội suy vị trí từ các nhãn tháng khác; (6) suy theo thứ tự nhãn trong metadata từ
+    ≥ 3 nhãn khác đọc được; (7) nếu nhãn là số: `axis_localizer` rồi nội suy ngược giá trị -> pixel.
     Khớp mờ phải đủ dài và chứa đúng dãy chữ số ("02/23" không được nhận "01/23", "Ngành" không phải
     "Ngành Hóa chất").
 
@@ -322,9 +402,17 @@ def _locate_ticker(
             position, bbox, places = _first_of_repeated(found)
             return position, bbox, repeated("rotated_ocr", places)
 
+    confused = _confused_ticker(image, label, axis, region)
+    if confused is not None:
+        return confused[0], confused[1], "ocr_confusable_digits"
+
     position = _interpolate_month_tick(image, label, axis, region)
     if position is not None:
         return position, None, "month_interpolation"
+
+    position = _ordinal_tick(image, label, axis, region)
+    if position is not None:
+        return position, None, "ordinal_interpolation"
 
     value = parse_tick_value(label, number_lang_hint())
     if value is not None:
@@ -960,37 +1048,79 @@ def _rect_contours(arr: np.ndarray, min_area: int) -> list[_Candidate]:
     return out
 
 
-def _group_box_segments(cands: list[_Candidate], vertical: bool) -> list[list[_Candidate]]:
-    """Gộp các đoạn hộp liền kề trong cùng một cột/hàng thành một boxplot (hộp thường bị tách đôi bởi
-    đường trung vị).
+def _uncovered(extra: list[_Candidate], found: list[_Candidate]) -> list[_Candidate]:
+    """Ứng viên trong `extra` ở vùng chưa ứng viên nào trong `found` phủ tới nửa diện tích.
 
     Args:
-        cands: Ứng viên đoạn hộp.
-        vertical: True với boxplot đứng.
+        extra: Ứng viên tìm thêm.
+        found: Ứng viên đã có.
 
     Returns:
-        Danh sách nhóm, mỗi nhóm là các đoạn của một boxplot.
+        Phần của `extra` không trùng.
     """
-    groups: list[list[_Candidate]] = []
-    for c in sorted(cands, key=lambda c: (c.cx, c.cy) if vertical else (c.cy, c.cx)):
-        placed = False
-        for g in groups:
-            ref = g[0]
-            if vertical:
-                ov = min(c.bbox[0] + c.bbox[2], ref.bbox[0] + ref.bbox[2]) - max(c.bbox[0], ref.bbox[0])
-                narrow = min(c.bbox[2], ref.bbox[2])
-                near = any(abs(c.bbox[1] - (o.bbox[1] + o.bbox[3])) <= 5 or abs(o.bbox[1] - (c.bbox[1] + c.bbox[3])) <= 5 for o in g)
-            else:
-                ov = min(c.bbox[1] + c.bbox[3], ref.bbox[1] + ref.bbox[3]) - max(c.bbox[1], ref.bbox[1])
-                narrow = min(c.bbox[3], ref.bbox[3])
-                near = any(abs(c.bbox[0] - (o.bbox[0] + o.bbox[2])) <= 5 or abs(o.bbox[0] - (c.bbox[0] + c.bbox[2])) <= 5 for o in g)
-            if ov >= 0.6 * narrow and near:
-                g.append(c)
-                placed = True
-                break
-        if not placed:
-            groups.append([c])
-    return groups
+    def covered(c: _Candidate, o: _Candidate) -> bool:
+        x, y, w, h = c.bbox
+        ox, oy, ow, oh = o.bbox
+        inter = max(0, min(x + w, ox + ow) - max(x, ox)) * max(0, min(y + h, oy + oh) - max(y, oy))
+        return inter >= 0.5 * w * h
+
+    return [c for c in extra if not any(covered(c, o) for o in found)]
+
+
+def _without_legend(cands: list[_Candidate], image: Image.Image) -> list[_Candidate]:
+    """Bỏ ứng viên nằm trong vùng chú giải hoặc tiêu đề của metadata (marker chú giải không phải dữ liệu).
+
+    Args:
+        cands: Ứng viên.
+        image: Ảnh đang xử lý.
+
+    Returns:
+        Ứng viên còn lại.
+    """
+    skip = [box for box in (layout_box("legend", image), layout_box("title", image)) if box]
+    return [c for c in cands if not any(x1 <= c.cx <= x2 and y1 <= c.cy <= y2 for x1, y1, x2, y2 in skip)]
+
+
+def _column_of(groups: list[Box], center: float, vertical: bool, every_element: bool, reach: float) -> list[Box]:
+    """Các phần tử của hạng mục tại tọa độ nhãn `center`.
+
+    Trong các phần tử nằm đè lên `center` lấy phần tử lớn nhất (hộp, không phải chấm ngoại lai cùng cột);
+    không có thì lấy phần tử gần nhất trong tầm `reach`.
+
+    Args:
+        groups: Một hộp cho mỗi boxplot hoặc marker.
+        center: Tọa độ nhãn dọc trục hạng mục.
+        vertical: True với biểu đồ đứng.
+        every_element: True (có lọc màu) thì lấy mọi phần tử cùng cột, để đọc được biểu đồ marker.
+        reach: Khoảng cách tối đa (pixel) từ nhãn tới một phần tử nhỏ của cột đó.
+
+    Returns:
+        Hộp theo thứ tự tọa độ trục giá trị (trên xuống hoặc trái sang); rỗng nếu không có gì tại nhãn.
+    """
+    def along(b: Box) -> float:
+        return b[0] + b[2] / 2.0 if vertical else b[1] + b[3] / 2.0
+
+    def side(b: Box) -> int:
+        return b[2] if vertical else b[3]
+
+    def area(b: Box) -> int:
+        return b[2] * b[3]
+
+    covering = [b for b in groups if abs(along(b) - center) <= max(side(b) / 2.0, 3)]
+    if covering:
+        best = max(covering, key=area)
+    else:
+        best = min(groups, key=lambda b: abs(along(b) - center))
+        if abs(along(best) - center) > max(side(best), reach):
+            return []
+    if not every_element:
+        return [best]
+    column = [b for b in groups if abs(along(b) - along(best)) <= 0.5 * side(best)]
+    solid = [b for b in column if min(b[2], b[3]) >= 3] or column
+    main = max(solid, key=area)
+    if all(area(main) >= 4 * area(b) for b in solid if b != main):
+        return [main]  # một hộp thật kèm vài chấm nhỏ (ngoại lai) cùng màu
+    return sorted(solid, key=lambda b: b[1] if vertical else b[0])
 
 
 @chart_tool("chart_specific")
@@ -1003,7 +1133,7 @@ def get_boxplot(
     boxplot_orientation: str = "vertical",
     axis_threshold: float = 0.15,
 ) -> list[Box]:
-    """Tìm các đoạn hộp của boxplot (hoặc thân nến) theo màu, nhãn trục hoặc chỉ số mask.
+    """Tìm hộp của boxplot (hoặc thân nến, marker) theo màu, nhãn trục hoặc chỉ số mask.
 
     Args:
         image: Ảnh biểu đồ.
@@ -1011,17 +1141,18 @@ def get_boxplot(
         rgb_of_interest: Màu hộp cần tìm.
         ticker_label: Nhãn trục của hộp (ví dụ "Tuesday", "2018").
         box_labels_of_interest: Số nhãn mask (theo ảnh labeled của segment_and_mark).
-        boxplot_orientation: "vertical" hoặc "horizontal".
+        boxplot_orientation: "vertical" hoặc "horizontal" ("vertical-right" cũng là đứng).
         axis_threshold: Tỉ lệ ảnh quét tìm nhãn trục.
 
     Returns:
-        Danh sách hộp (x, y, w, h) các đoạn của boxplot mục tiêu (thường 1-2 đoạn tách bởi trung vị).
-        Nếu không lọc theo nhãn/chỉ số thì trả về đoạn của tất cả boxplot tìm được.
+        Danh sách (x, y, w, h), MỘT hộp cho mỗi boxplot (hai nửa tách bởi vạch trung vị đã gộp).
+        Có `ticker_label` và `rgb_of_interest` thì trả mọi phần tử màu đó trong cột (biểu đồ marker), xếp từ
+        trên xuống. Không lọc theo nhãn thì trả mọi hộp tìm được.
     """
     image = ensure_pil(image)
     arr = to_rgb_array(image)
     h, w = arr.shape[:2]
-    vertical = boxplot_orientation == "vertical"
+    vertical = str(boxplot_orientation).lower().startswith("vertical")
     min_area = max(20, int(0.00005 * h * w))
     bg = estimate_background_color(arr)
 
@@ -1042,44 +1173,82 @@ def get_boxplot(
             ]
             method = "segment_and_mark masks"
         elif rgb_of_interest is not None:
-            cands = _rect_candidates_from_mask(color_mask(arr, rgb_of_interest, 32), arr, min_area)
+            mask = color_mask(arr, rgb_of_interest, 32)
+            cands = _rect_candidates_from_mask(mask, arr, min_area)
+            cands += [_Candidate(box, area, tuple(int(v) for v in rgb_of_interest))
+                      for box, area in marker_boxes(mask, min_area, int(0.04 * max(h, w)))]
             method = f"color components of RGB {tuple(rgb_of_interest)}"
         else:
             fg = foreground_mask(arr, bg, 40)
             px = arr.astype(np.int16)
             sat = px.max(axis=-1) - px.min(axis=-1)
             colored = fg & (sat > 25)
+            # râu cùng màu viền dính vào hộp làm khối hết "chữ nhật": tìm thêm trên mặt nạ đã bỏ nét mảnh
+            solid_mask = cv2.morphologyEx(colored.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)).astype(bool)
             cands = _rect_candidates_from_mask(colored, arr, min_area, 0.7) + _rect_contours(arr, min_area)
+            cands += _uncovered(_rect_candidates_from_mask(solid_mask, arr, min_area, 0.7), cands)
             method = "colored components + rectangle contours"
+            # đường lưới + râu có thể khép thành một "hộp" rỗng rất rộng: bỏ viền rỗng rộng hơn hẳn hộp tô màu
+            def filled(c: _Candidate) -> bool:
+                x, y, cw, ch = c.bbox
+                return float((color_distance(arr[y:y + ch, x:x + cw], bg) > 30).mean()) >= 0.5
+
+            def thickness(c: _Candidate) -> int:
+                return c.bbox[2] if vertical else c.bbox[3]
+
+            solid = sorted(thickness(c) for c in cands if filled(c))
+            if solid:
+                widest = solid[-1]
+                if sum(t >= 0.5 * widest for t in solid) >= 3:  # đủ hộp tô màu để biết bề rộng chuẩn
+                    cands = [c for c in cands if thickness(c) <= 1.5 * widest or filled(c)]
         if rgb_of_interest is not None and masks:
             cands = [c for c in cands if np.linalg.norm(np.array(c.rgb) - np.array(rgb_of_interest)) <= 45]
 
-    groups = _group_box_segments(cands, vertical)
-    label_box = None
-    if ticker_label is not None and groups:
-        center, label_box, _ = _locate_ticker(image, str(ticker_label), "x" if vertical else "y", axis_threshold)
-        def dist(g: list[_Candidate]) -> float:
-            """Khoảng cách từ tâm nhóm tới nhãn trục.
+    if not box_labels_of_interest:
+        cands = _without_legend(cands, image)
+    label_box, how = None, ""
+    center = None
+    if ticker_label is not None and cands:
+        center, label_box, how = _locate_ticker(image, str(ticker_label), "x" if vertical else "y", axis_threshold)
+        # chữ nhãn và mọi thứ phía ngoài trục không phải hộp (chỉ khi nhãn thật sự nằm ở phía trục)
+        if label_box is not None and (label_box[1] > 0.5 * h if vertical else label_box[2] < 0.5 * w):
+            cands = [c for c in cands if (c.cy < label_box[1] - 2 if vertical else c.cx > label_box[2] + 2)]
 
-            Args:
-                g: Nhóm đoạn hộp.
+    segments = [tuple(int(v) for v in c.bbox) for c in cands]
+    boxes = [union_box([segments[i] for i in group]) for group in group_segments(segments, arr, vertical)]
+    flat = ""
+    if center is not None and boxes:
+        sizes = sorted(b[2] if vertical else b[3] for b in boxes)
+        typical = sizes[int(0.75 * (len(sizes) - 1))]  # bề rộng hộp, không tính chấm nhỏ
+        column = _column_of(boxes, center, vertical, rgb_of_interest is not None,
+                            0.05 * (w if vertical else h))
+        if not column or max(b[2] if vertical else b[3] for b in column) < 0.5 * typical:
+            skip = [(b[0], b[1], b[2] - b[0], b[3] - b[1]) for b in
+                    (layout_box("legend", image), layout_box("title", image)) if b]
+            line = find_flat_box(arr, center, typical, vertical, skip) if rgb_of_interest is None else None
+            if line is not None:
+                column, flat = [line], " | hộp dẹt (Q1 = Q3): chỉ thấy một vạch"
+        if not column:
+            nearest = min(abs((b[0] + b[2] / 2.0 if vertical else b[1] + b[3] / 2.0) - center) for b in boxes)
+            raise ValueError(
+                f"get_boxplot: không thấy hộp hay marker nào tại nhãn '{ticker_label}' (phần tử gần nhất cách "
+                f"{nearest:.0f} px, thuộc hạng mục khác). Thử bỏ rgb_of_interest hoặc dùng segment_and_mark."
+            )
+        boxes = column
+    elif boxes and rgb_of_interest is None and not box_labels_of_interest:
+        # không lọc gì: chấm ngoại lai hẹp hơn hẳn hộp thì không tính là hộp (để đếm đúng số hộp)
+        largest = max(boxes, key=lambda b: b[2] * b[3])
+        typical = largest[2] if vertical else largest[3]
+        boxes = [b for b in boxes if (b[2] if vertical else b[3]) >= 0.5 * typical]
 
-            Returns:
-                Khoảng cách (pixel).
-            """
-            return abs(np.mean([c.cx for c in g]) - center) if vertical else abs(np.mean([c.cy for c in g]) - center)
-        groups = [min(groups, key=dist)]
-    if ticker_label is not None or box_labels_of_interest:
-        selected = [c for g in groups[:1] for c in g]
-    else:
-        selected = [c for g in groups for c in g]
-
-    boxes = [tuple(int(v) for v in c.bbox) for c in selected]
-    vis = _draw_boxes(image, [c.bbox for c in cands], None, label_box)
+    vis = _draw_boxes(image, segments, None, label_box)
     draw = ImageDraw.Draw(vis)
     for (x, y, bw, bh) in boxes:
         draw.rectangle([x - 2, y - 2, x + bw + 2, y + bh + 2], outline=(255, 0, 0), width=3)
-    emit_visual(add_caption_banner(vis, f"get_boxplot ({method}): {len(boxes)} segment(s) {boxes}", 13), "get_boxplot")
+    shown = boxes if len(boxes) <= 12 else f"{boxes[:12]} ..."
+    note = (f" | label position from {how}" if how.startswith("ordinal") else "") + flat
+    emit_visual(add_caption_banner(vis, f"get_boxplot ({method}): {len(boxes)} box(es) {shown}{note}", 13),
+                "get_boxplot")
     return boxes
 
 
@@ -1123,15 +1292,16 @@ def compute_boxplot_entity(
 ) -> float:
     """Tính một đại lượng thống kê của boxplot bằng cách quy đổi tọa độ pixel sang giá trị trục.
 
-    Q1/Q3 là hai mép hộp, trung vị là đường chia giữa hai đoạn (hoặc đường tương phản trong hộp),
-    min/max là đầu mút râu tìm bằng cách quét dọc đường giữa. Với nến (candlestick): q3/q1 = đỉnh/đáy
-    thân nến, max/min = đỉnh/đáy bấc (high/low).
+    Q1/Q3 là hai mép hộp, trung vị là đường chia giữa hai đoạn (hoặc tâm vạch tương phản trong hộp),
+    min/max là đầu mút râu tìm bằng cách quét dọc đường giữa; điểm nằm ngoài râu được in ra và ghi trên ảnh.
+    "mean" là marker (×, tam giác, chấm) trong hộp. Với nến (candlestick): q3/q1 = đỉnh/đáy thân nến,
+    max/min = đỉnh/đáy bấc (high/low). Hộp là một marker (chấm, thoi) thì "median" cho tâm marker.
 
     Args:
         image: Ảnh biểu đồ.
-        boxplot_of_interest: Danh sách hộp (x, y, w, h) từ get_boxplot.
+        boxplot_of_interest: MỘT hộp (x, y, w, h) từ get_boxplot, đặt trong danh sách (hai nửa cũng được).
         boxplot_orientation: "vertical" hoặc "horizontal".
-        entity_of_interest: "median" | "q2" | "q1" | "q3" | "min" | "max" | "range" | "iqr".
+        entity_of_interest: "median" | "q2" | "q1" | "q3" | "min" | "max" | "range" | "iqr" | "mean".
         axis_threshold: Tỉ lệ ảnh quét tìm mốc trục.
         x_axis_tickers: Mốc trục x đọc sẵn (boxplot ngang).
         y_axis_tickers: Mốc trục y đọc sẵn (boxplot đứng).
@@ -1140,16 +1310,22 @@ def compute_boxplot_entity(
         Giá trị đại lượng theo đơn vị trục.
 
     Raises:
-        ValueError: Nếu danh sách hộp rỗng hoặc đại lượng không hỗ trợ.
+        ValueError: Nếu danh sách hộp rỗng, gồm nhiều phần tử rời nhau, đại lượng không hỗ trợ, hoặc hỏi
+            "mean" mà trong hộp không có marker.
     """
     image = ensure_pil(image)
     if not boxplot_of_interest:
         raise ValueError("boxplot_of_interest rỗng: get_boxplot không tìm thấy hộp.")
     entity = entity_of_interest.lower().strip()
-    if entity not in ("median", "q2", "q1", "q3", "min", "max", "range", "iqr"):
+    if entity not in ("median", "q2", "q1", "q3", "min", "max", "range", "iqr", "mean"):
         raise ValueError(f"entity_of_interest không hỗ trợ: '{entity_of_interest}'.")
-    vertical = boxplot_orientation == "vertical"
+    vertical = str(boxplot_orientation).lower().startswith("vertical")
     arr = to_rgb_array(image)
+    if len(boxplot_of_interest) > 1 and are_separate(list(boxplot_of_interest), arr.shape, vertical):
+        raise ValueError(
+            f"Nhận {len(boxplot_of_interest)} phần tử rời nhau {list(boxplot_of_interest)[:6]}: gọi riêng cho từng "
+            "phần tử, compute_boxplot_entity(image, [box], ...)."
+        )
     bg = estimate_background_color(arr)
     xs1 = min(b[0] for b in boxplot_of_interest)
     ys1 = min(b[1] for b in boxplot_of_interest)
@@ -1172,7 +1348,9 @@ def compute_boxplot_entity(
         med_rule = "boundary between segments"
     else:
         inner = arr[ys1:ys2, xs1:xs2]
-        fill = dominant_color(inner, exclude=[bg]) or bg
+        # hộp rỗng ruột: nền hộp là nền ảnh, nếu không thì màu vạch trung vị bị coi là màu nền hộp
+        hollow = inner.size > 0 and float((color_distance(inner, bg) > 30).mean()) < 0.5
+        fill = bg if hollow else dominant_color(inner, exclude=[bg]) or bg
         if vertical:
             band = arr[ys1 + 2: ys2 - 2, xs1 + (xs2 - xs1) // 4: xs2 - (xs2 - xs1) // 4]
             score = (color_distance(band, fill) > 60).mean(axis=1) if band.size else np.array([])
@@ -1182,7 +1360,7 @@ def compute_boxplot_entity(
             score = (color_distance(band, fill) > 60).mean(axis=0) if band.size else np.array([])
             offset = xs1 + 2
         if score.size and score.max() >= 0.6:
-            med_px = offset + float(np.argmax(score))
+            med_px = offset + run_center(drop_edge_runs(score))
             med_rule = "contrasting line inside box"
         else:
             med_px = (ys1 + ys2) / 2.0 if vertical else (xs1 + xs2) / 2.0
@@ -1191,10 +1369,22 @@ def compute_boxplot_entity(
     # Râu: chỉ đếm pixel cùng màu với râu ngay sát mép hộp
     if vertical:
         probe = arr[max(0, ys1 - 6): ys1, line_idx].reshape(-1, 3)
+        beside = arr[max(0, ys1 - 14): max(0, ys1 - 8), xs1:xs2]  # xa hơn đường viền hộp
     else:
         probe = arr[line_idx, xs2: xs2 + 6].reshape(-1, 3)
-    wcolor = dominant_color(probe, exclude=[bg])
-    wmask = color_distance(arr, wcolor) <= 60 if wcolor is not None else foreground_mask(arr, bg, 40)
+        beside = arr[ys1:ys2, xs2 + 8: xs2 + 14]
+    # nền của vùng vẽ (vd xám) có thể khác nền ảnh; không được coi nó là màu râu
+    plot_bg = dominant_color(beside) or bg
+    wcolor = dominant_color(probe, exclude=[bg, plot_bg])
+    # màu sáng hơn nền vẽ và gần nó là đường lưới, không phải râu
+    gridline = (wcolor is not None and sum(wcolor) > sum(plot_bg)
+                and np.linalg.norm(np.subtract(wcolor, plot_bg)) < 60)
+    if wcolor is not None and not gridline:
+        wmask = color_distance(arr, wcolor) <= 60
+    elif gridline or np.linalg.norm(np.subtract(plot_bg, bg)) > 15:
+        wmask = np.zeros(arr.shape[:2], dtype=bool)  # không có râu
+    else:
+        wmask = foreground_mask(arr, bg, 40)
     if vertical:
         top_px = _scan_whisker(wmask, ys1, -1, line_idx, True)
         bot_px = _scan_whisker(wmask, ys2 - 1, +1, line_idx, True)
@@ -1226,11 +1416,34 @@ def compute_boxplot_entity(
     stats["q2"] = stats["median"]
     stats["iqr"] = stats["q3"] - stats["q1"]
     stats["range"] = stats["max"] - stats["min"]
+    box = union_box(list(boxplot_of_interest))
+    extra: list[str] = []
+    mean_px = None
+    if entity == "mean":
+        mean_px = find_mean_marker(arr, box, vertical)
+        if mean_px is None:
+            raise ValueError("Không thấy marker giá trị trung bình (×, tam giác, chấm) trong hộp.")
+        stats["mean"] = v(mean_px)
+    if entity in ("min", "max", "range"):
+        step = (max(pix) - min(pix)) / max(1, len(pix) - 1)
+        skip = [(x1, y1, x2 - x1, y2 - y1) for x1, y1, x2, y2 in
+                (b for b in (layout_box("legend", image), layout_box("title", image)) if b)]
+        top, bottom = (max_px, min_px) if vertical else (min_px, max_px)
+        limit = (min(pix) - step, max(pix) + 0.25 * step) if vertical else (min(pix) - 0.25 * step, max(pix) + step)
+        outliers = find_outliers(arr, box, top, bottom, limit, vertical, skip)
+        if outliers:
+            values = ", ".join(f"{v(p):.4g}" for p in outliers[:8])
+            message = (f"points beyond the whiskers (outliers): {values}. min/max returned = whisker ends; "
+                       "include outliers if the question asks for the largest/smallest value.")
+            extra.append(message)
+            print(f"compute_boxplot_entity: {message}")
 
     vis = image.copy()
     draw = ImageDraw.Draw(vis)
     marks = [("q3", hi_edge, (255, 0, 255)), ("median", med_px, (255, 0, 0)), ("q1", lo_edge, (0, 160, 0)),
              ("max", max_px, (0, 90, 255)), ("min", min_px, (255, 140, 0))]
+    if mean_px is not None:
+        marks.append(("mean", mean_px, (0, 200, 200)))
     for name, p, col in marks:
         if vertical:
             draw.line([(xs1 - 12, p), (xs2 + 12, p)], fill=col, width=2)
@@ -1241,6 +1454,7 @@ def compute_boxplot_entity(
     caption = (
         "compute_boxplot_entity: " + ", ".join(f"{k}={stats[k]:.4g}" for k in ("min", "q1", "median", "q3", "max"))
         + f"\n-> {entity} = {stats[entity]:.4g} (median rule: {med_rule})"
+        + "".join(f"\n{line}" for line in extra)
     )
     emit_visual(add_caption_banner(vis, caption, 13), "compute_boxplot_entity")
     return float(stats[entity])

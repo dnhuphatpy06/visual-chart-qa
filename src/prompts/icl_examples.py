@@ -270,10 +270,10 @@ ICL_EXAMPLES: dict[str, ICLExample] = {
         (
             _S('I locate the box above the "Tuesday" tick.', 'Tôi tìm hộp phía trên mốc "Tuesday".',
                'boxes = get_boxplot(chart_image, ticker_label="Tuesday")\nprint(boxes)',
-               "Execution success. Output: [(300, 140, 48, 52), (300, 192, 48, 61)]. The verification image highlights the Tuesday box.",
-               "Thực thi thành công. Kết quả: [(300, 140, 48, 52), (300, 192, 48, 61)]. Ảnh kiểm chứng tô hộp Tuesday."),
+               "Execution success. Output: [(300, 140, 48, 113)]. The verification image highlights the Tuesday box.",
+               "Thực thi thành công. Kết quả: [(300, 140, 48, 113)]. Ảnh kiểm chứng tô hộp Tuesday."),
             _S("The box is correct. I compute the median.", "Hộp đúng. Tôi tính trung vị.",
-               'print(compute_boxplot_entity(chart_image, boxes, entity_of_interest="median", y_axis_tickers=metadata.get("y_axis_tickers")))',
+               'print(compute_boxplot_entity(chart_image, [boxes[0]], entity_of_interest="median", y_axis_tickers=metadata.get("y_axis_tickers")))',
                "Execution success. Output: 31.6", "Thực thi thành công. Kết quả: 31.6"),
         ),
         "31.6",

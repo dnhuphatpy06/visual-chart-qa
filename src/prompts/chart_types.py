@@ -166,8 +166,8 @@ CHART_TYPES: dict[str, ChartTypeInfo] = {
             "box", "box", "box plot", "biểu đồ hộp",
             "Each box spans Q1 to Q3 with a median line; whiskers extend to the min and max (outliers as dots).",
             "Mỗi hộp trải từ Q1 tới Q3 với vạch trung vị; râu kéo tới min và max (điểm ngoại lai là chấm).",
-            "get_boxplot(ticker_label or rgb_of_interest) -> compute_boxplot_entity(boxes, entity_of_interest='median'|'q1'|'q3'|'min'|'max'|'iqr'|'range').",
-            "get_boxplot(ticker_label hoặc rgb_of_interest) -> compute_boxplot_entity(boxes, entity_of_interest='median'|'q1'|'q3'|'min'|'max'|'iqr'|'range').",
+            "get_boxplot(ticker_label; add rgb_of_interest when there are several series) returns one box per boxplot -> compute_boxplot_entity(chart_image, [box], entity_of_interest='median'|'q1'|'q3'|'min'|'max'|'iqr'|'range'|'mean'), one call per box. Charts drawn with markers (dots, diamonds, dashes) instead of boxes: pass rgb_of_interest and use 'median' on each returned element (its center), not 'max'/'min', and do not convert pixels by hand. For the largest/smallest observation include the outliers the tool prints. Multi-panel figure: crop tightly to one panel first, keeping its axis labels at the left edge. An average of n values is their sum divided once by n.",
+            "get_boxplot(ticker_label; thêm rgb_of_interest khi có nhiều chuỗi) trả một hộp cho mỗi boxplot -> compute_boxplot_entity(chart_image, [box], entity_of_interest='median'|'q1'|'q3'|'min'|'max'|'iqr'|'range'|'mean'), mỗi hộp một lần gọi. Biểu đồ vẽ bằng marker (chấm, thoi, vạch) thay cho hộp: truyền rgb_of_interest và dùng 'median' trên từng phần tử trả về (tâm của nó), không dùng 'max'/'min', không tự quy đổi pixel. Hỏi giá trị quan sát lớn nhất/nhỏ nhất thì tính cả điểm ngoại lai tool in ra. Hình nhiều khung: cắt sát riêng một khung trước, nhãn trục của khung nằm ở mép trái. Trung bình của n giá trị là tổng của chúng chia một lần cho n.",
         ),
         ChartTypeInfo(
             "candlestick", "candlestick", "candlestick chart", "biểu đồ nến (candlestick)",
