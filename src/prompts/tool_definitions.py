@@ -7,8 +7,8 @@ cho phép:
 - Chỉ đưa các tool liên quan tới loại biểu đồ (`tool_definitions: relevant` trong config) để rút ngắn
   prompt cho model 7B; mặc định đưa đủ 16 tool như paper.
 - Thêm 2 tool ảnh cơ bản (crop/zoom) cho ablation E5.
-- `get_heatmap_cells` (paper không có tool cho heatmap) thuộc nhóm `EXTRA_GROUPS`: chỉ đưa vào prompt khi biểu đồ là
-  heatmap, để prompt của các loại khác giữ đúng 16 tool.
+- `get_heatmap_cells`, `get_ring_sectors` (paper không có) thuộc nhóm `EXTRA_GROUPS`: chỉ đưa vào prompt khi biểu đồ
+  là heatmap / pie, để prompt của các loại khác giữ đúng 16 tool.
 
 Khác paper: chữ ký được chỉnh để KHỚP với cài đặt thật trong src/tools (vd `get_radial` trả về
 `RadialSegment` vừa là bbox vừa mang contour; `analyze_radial_geometry` nhận thêm `ticker_label`
@@ -60,11 +60,12 @@ _GROUP_TITLES = {
     "line_area_scatter": ("Line | Area | Scatter Plots", "Biểu đồ đường | miền | phân tán"),
     "radial": ("Radial Bar Plot | Radar", "Biểu đồ cột cực | Radar"),
     "heatmap": ("Heatmap", "Bản đồ nhiệt"),
+    "ring": ("Pie | Donut / Ring", "Biểu đồ tròn | vành khuyên"),
     "basic": ("Basic Image Tools", "Công cụ ảnh cơ bản"),
 }
 
 # Nhóm ngoài 16 tool của paper: chỉ đưa vào prompt cho đúng họ biểu đồ
-EXTRA_GROUPS = ("heatmap",)
+EXTRA_GROUPS = ("heatmap", "ring")
 
 TOOL_DOCS: tuple[ToolDoc, ...] = (
     # ------------------------------------------------------------------ Universal
@@ -172,6 +173,18 @@ TOOL_DOCS: tuple[ToolDoc, ...] = (
         "visualization (PIL.Image.Image): Image with the measured area highlighted\nint: Computed area (pixels or number of dots)",
         "visualization: ảnh tô sáng vùng được đo\nint: diện tích (pixel hoặc số chấm)",
         'vis, total = compute_segment_area(cleaned_image, measure="pixels")\nvis, part = compute_segment_area(cleaned_image, filter_rgb=(255, 0, 0), measure="pixels")\nprint(arithmetic(part, total, "percentage"))\nlabeled_img, masks = segment_and_mark(cleaned_image)\nvis, area = compute_segment_area(cleaned_image, measure="pixels", masks=masks, filter_segment=[3, 5, 7])',
+    ),
+    # ------------------------------------------------------------------ Pie / ring (đo theo góc, đồ án thêm)
+    ToolDoc(
+        "get_ring_sectors", "ring",
+        "def get_ring_sectors(image: PIL.Image.Image, legend: list[str] | None = None) -> tuple[PIL.Image.Image, list]:",
+        "Measures the percentage of EVERY sector of a pie or donut chart, separately for each ring (and each donut when there are several), by the sector angle, and names the sectors from the legend. One call answers percentage, difference, sum and counting questions. Pass the original chart image, not a cleaned one.",
+        "Đo phần trăm MỌI múi của biểu đồ tròn / vành khuyên, riêng từng vành (và từng hình khi có nhiều), theo góc múi, và đặt tên múi theo chú giải. Một lần gọi đủ cho câu hỏi tỉ lệ, hiệu, tổng, đếm. Truyền ảnh biểu đồ gốc, không truyền ảnh đã làm sạch.",
+        (("image (PIL.Image.Image)", "Original chart image (with its legend)", "Ảnh biểu đồ gốc (còn chú giải)"),
+         ("legend (list[str] or None)", "Legend strings (metadata['legend'])", "Tên mục chú giải (metadata['legend'])")),
+        "visualization (PIL.Image.Image): rings and sector borders with their percentages\nrings (list): rings[i] = {'position': 'outer'/'inner'/'left chart'..., 'text': words printed on that ring or in its center, 'values': {legend name: percent of that ring}}",
+        "visualization: ảnh vẽ các vành, ranh giới múi và phần trăm\nrings (list): rings[i] = {'position': 'outer'/'inner'/'left chart'..., 'text': chữ in trên vành hoặc ở tâm, 'values': {tên mục: phần trăm của vành đó}}",
+        "vis, rings = get_ring_sectors(chart_image, legend=metadata.get('legend'))\ndisplay(vis)\nprint(rings)\nprint(rings[0]['values'])",
     ),
     # ------------------------------------------------------------------ Bar
     ToolDoc(
@@ -345,7 +358,7 @@ FAMILY_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "area": ("line_area_scatter",),
     "scatter": ("line_area_scatter",),
     "bubble": ("line_area_scatter", "pie_treemap"),
-    "pie": ("pie_treemap",),
+    "pie": ("pie_treemap", "ring"),
     "treemap": ("pie_treemap",),
     "box": ("box",),
     "candlestick": ("box",),

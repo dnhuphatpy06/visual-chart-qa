@@ -59,7 +59,7 @@ Extract and return the following information as a JSON dictionary using the exac
 - "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": Tick values (List). May be empty.
 - "annotation_type": Either "annotated" or "unannotated".
   - "annotated" - if numeric values are written directly in the chart.
-  - "unannotated" - if such values are not shown in the chart.
+  - "unannotated" - if such values are not shown in the chart. A total printed in the center of a donut/ring (e.g. "5.35 billion") is not a value of any slice: it does not make the chart "annotated".
 - "visual_description": Concise summary of the chart's visual structure.
 """ + RIGHT_AXIS_RULES_EN + """Only output the JSON object.
 """
@@ -117,7 +117,7 @@ Hãy trích xuất và trả về các thông tin sau dưới dạng MỘT đố
 - "x_axis_tickers", "y_axis_tickers", "right_y_axis_tickers", "color_bar_tickers", "radial_axis_tickers": các mốc trên trục (danh sách, có thể rỗng), tối đa 20 mốc mỗi danh sách. Chỉ ghi "right_y_axis_tickers" khi thật sự có trục tung phải (xem mục đọc trục bên dưới).
 - "annotation_type": "annotated" hoặc "unannotated".
   - "annotated": giá trị số được in trực tiếp trên biểu đồ.
-  - "unannotated": không in giá trị số.
+  - "unannotated": không in giá trị số. Số tổng in ở TÂM vành khuyên (vd "5.35 nghìn tỷ đồng") không phải giá trị của miếng nào, không làm biểu đồ thành "annotated".
 - "visual_description": tóm tắt ngắn gọn cấu trúc trực quan của biểu đồ.
 
 """ + AXIS_READING_VI + """
@@ -202,7 +202,8 @@ ANNOTATION_RULE_VI = (
     'trong ô lưới hoặc ô chữ nhật (heatmap có số trong ô, ô treemap ghi cả giá trị đều là annotated); '
     'cạnh hộp (trung vị, Q1, Q3, râu).\n'
     '  - "unannotated": không in giá trị dữ liệu lên các phần tử đó. Số chỉ nằm trên trục, vòng lưới, thang màu, '
-    'chú giải, tiêu đề hoặc chú thích thì vẫn là unannotated; ô treemap chỉ ghi tên (không có số) cũng là unannotated.\n'
+    'chú giải, tiêu đề hoặc chú thích thì vẫn là unannotated; ô treemap chỉ ghi tên (không có số) cũng là unannotated. '
+    'Số tổng hay năm in ở TÂM vành khuyên không phải giá trị của miếng nào, cũng vẫn là unannotated.\n'
     '  - Tự kiểm trước khi ghi "annotated": phải chỉ ra được một con số nằm sát một phần tử dữ liệu và KHÔNG phải '
     'mốc trên trục (trái, phải hay hoành).'
 )
@@ -318,7 +319,8 @@ _VI_DESC_LINE_NEW = '- "visual_description": MỘT câu ngắn (tối đa 30 t�
 _VI_ANNOT_OLD = (
     '- "annotation_type": "annotated" hoặc "unannotated".\n'
     '  - "annotated": giá trị số được in trực tiếp trên biểu đồ.\n'
-    '  - "unannotated": không in giá trị số.'
+    '  - "unannotated": không in giá trị số. Số tổng in ở TÂM vành khuyên (vd "5.35 nghìn tỷ đồng") không phải giá trị '
+    'của miếng nào, không làm biểu đồ thành "annotated".'
 )
 _VI_TAIL = "Chỉ xuất đối tượng JSON."
 
@@ -430,7 +432,7 @@ _CLASSIFY_TAIL_VI = 'Chỉ xuất đối tượng JSON, đúng dạng {"chart_ty
 _CLASSIFY_PROMPT_EN = """Instruction:
 You are a vision-language model. Look at the chart image and return ONE JSON object with exactly two keys:
 - "chart_type": e.g., pie chart, multi-ring pie chart, bar chart, line chart, box plot, etc.
-- "annotation_type": "annotated" if the data values are written as numbers directly on or next to each bar, point, slice, cell, etc.; "unannotated" otherwise (numbers only on axes, color bars, legends, titles or notes do not count).
+- "annotation_type": "annotated" if the data values are written as numbers directly on or next to each bar, point, slice, cell, etc.; "unannotated" otherwise (numbers only on axes, color bars, legends, titles, notes or the center of a donut/ring do not count).
 Only output the JSON object, e.g. {"chart_type": "line chart", "annotation_type": "unannotated"}.
 """
 

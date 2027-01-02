@@ -1,5 +1,5 @@
 """Chart-specific Tools theo từng họ biểu đồ: 9 tool của ChartAgent (Appendix F, Bảng 5 và N.1.2) và
-get_heatmap_cells (đồ án thêm, paper không có tool cho heatmap).
+get_heatmap_cells, get_ring_sectors (đồ án thêm, paper không có hai tool này).
 
 | Họ biểu đồ              | Công cụ                                                         |
 |-------------------------|-----------------------------------------------------------------|
@@ -9,6 +9,7 @@ get_heatmap_cells (đồ án thêm, paper không có tool cho heatmap).
 | Line, Area, Scatter     | get_edgepoints                                                  |
 | Radial bar, Rose, Radar | get_radial, analyze_radial_geometry, estimate_radial_value      |
 | Heatmap                 | get_heatmap_cells (xử lý ảnh ở src/tools/heatmap.py)            |
+| Pie, Ring (đo theo góc) | get_ring_sectors (xử lý ảnh ở src/tools/rings.py)               |
 
 Mỗi công cụ "nhận thức" (get_bar, compute_bar_height, get_boxplot, compute_boxplot_entity,
 get_edgepoints, get_radial) tự phát một ảnh trực quan qua `emit_visual` (khoanh đối tượng tìm được,
@@ -59,6 +60,7 @@ from src.tools.image_utils import (
     color_mask,
     connected_components,
     dominant_color,
+    draw_label,
     ensure_pil,
     estimate_background_color,
     foreground_mask,
@@ -67,6 +69,7 @@ from src.tools.image_utils import (
     is_grayish,
     rectangularity,
     to_rgb_array,
+    union_xyxy,
 )
 from src.tools.heatmap import (COLOR_REFS, MAX_SCALE_DISTANCE, HeatmapTable, Labelled, bar_outer_edge, bar_strip,
                                cell_colors, color_name, color_order, find_color_bar, find_grid, fit_scale,
@@ -74,12 +77,17 @@ from src.tools.heatmap import (COLOR_REFS, MAX_SCALE_DISTANCE, HeatmapTable, Lab
 from src.tools.layout import layout_box, layout_tickers
 from src.tools.line_trace import LinePoints, LineTrace, line_ink, trace_line
 from src.tools.models_loader import get_vision_registry
-from src.tools.text_utils import (compact_label, fuzzy_score, looks_like_year, normalize_label, parse_tick_value,
-                                  strip_accents)
+from src.tools.rings import (RingTable, angle_of, assign_by_color, assign_by_position, find_bands,
+                             pale_marker_color, read_sectors)
+from src.tools.text_utils import (compact_label, digits_compatible, fuzzy_score, looks_like_year, normalize_label,
+                                  parse_tick_value, strip_accents)
 from src.tools.tracing import chart_tool, emit_visual
 from src.tools.universal_tools import (
     _axis_once,
+    _legend_entries_in_layout,
+    _legend_terms,
     _numeric_detections,
+    _strip_marker_junk,
     axis_localizer,
     filter_masks,
     find_text_boxes,
@@ -2486,4 +2494,250 @@ def get_heatmap_cells(
         values=Labelled({name: Labelled(zip(col_names, values[r])) for r, name in enumerate(row_names)}),
         source=source, compare_within=within, note=" ".join(notes),
     )
+    return vis, table
+
+
+# =============================================================================
+# get_ring_sectors (Pie, Ring) - đồ án thêm, paper không có tool đo theo từng vành
+# =============================================================================
+_EXCLUDE_MAX_AREA = 0.35  # hộp tiêu đề/chú giải lớn hơn phần ảnh này là đọc nhầm, không che
+_AROUND_MAX_GAP = 150.0   # nhãn phủ quanh tâm (khoảng trống góc lớn nhất dưới mức này) = nhãn đặt quanh vành
+
+
+def _name_lines(lines: list, terms: list[str]) -> dict[str, tuple[int, int, int, int]]:
+    """Hộp chữ của từng tên chú giải trên ảnh, kể cả tên bị xuống dòng.
+
+    Args:
+        lines: Các dòng OCR.
+        terms: Tên chú giải.
+
+    Returns:
+        Tên -> hộp xyxy (mỗi dòng OCR chỉ dùng cho một tên).
+    """
+    candidates = [(_strip_marker_junk(d.text), d.bbox, (i,)) for i, d in enumerate(lines)]
+    for i, upper in enumerate(lines):
+        height = upper.bbox[3] - upper.bbox[1]
+        for j, lower in enumerate(lines):
+            if (i != j and -0.3 * height <= lower.bbox[1] - upper.bbox[3] <= 0.9 * height
+                    and abs(lower.bbox[0] - upper.bbox[0]) <= 1.5 * height):
+                text = f"{_strip_marker_junk(upper.text)} {lower.text.strip()}"
+                candidates.append((text, union_xyxy([upper.bbox, lower.bbox]), (i, j)))
+    scored = sorted(
+        ((fuzzy_score(term, text), len(used), term, box, used)
+         for term in terms for text, box, used in candidates if digits_compatible(term, text)),
+        key=lambda item: (-item[0], item[1]),
+    )
+    found: dict[str, tuple[int, int, int, int]] = {}
+    taken: set[int] = set()
+    for score, _, term, box, used in scored:
+        if score >= 75 and term not in found and not taken & set(used):
+            found[term] = box
+            taken |= set(used)
+    return found
+
+
+def _labels_around(boxes: dict[str, tuple[int, int, int, int]], band: Any) -> list[tuple[str, float]]:
+    """Góc của các nhãn nếu chúng nằm TRÊN múi hoặc QUANH vành; chú giải gom một phía thì trả rỗng.
+
+    Args:
+        boxes: Tên -> hộp chữ.
+        band: Vành ngoài cùng.
+
+    Returns:
+        (tên, góc) hoặc [].
+    """
+    centers = {name: ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for name, b in boxes.items()}
+    distance = {name: math.hypot(x - band.cx, y - band.cy) for name, (x, y) in centers.items()}
+    on_ring = len(centers) >= 2 and all(max(band.r_in, 0.2 * band.r_out) <= d <= band.r_out for d in distance.values())
+    near = [name for name, d in distance.items() if 0.7 * band.r_out <= d <= 1.9 * band.r_out]
+    if not on_ring and (len(near) < 3 or len(near) < 0.8 * len(centers)):
+        return []
+    labels = [(name, angle_of(band.cx, band.cy, *centers[name])) for name in (centers if on_ring else near)]
+    if on_ring:
+        return labels
+    angles = sorted(a for _, a in labels)
+    widest = max((b - a) % 360 for a, b in zip(angles, angles[1:] + angles[:1]))
+    return labels if widest < _AROUND_MAX_GAP else []
+
+
+def _ring_legend(image: Image.Image, arr: np.ndarray, legend: Any, bands: list) -> tuple[list, list]:
+    """Màu ô chú giải và hộp chữ chú giải dùng cho biểu đồ tròn / vành khuyên.
+
+    "Ô màu" nằm ngay trên vành thực ra là một mẩu của vành (chữ trên/cạnh vành, hoặc ô thật quá nhạt nên bị lấy nhầm).
+    Ô quá nhạt được dò lại theo cỡ các ô thật (`pale_marker_color`).
+
+    Args:
+        image: Ảnh biểu đồ.
+        arr: Mảng RGB của ảnh.
+        legend: Tên mục chú giải (None = tự phát hiện).
+        bands: Các vành đã tìm được.
+
+    Returns:
+        (danh sách (tên, màu), hộp chữ của các mục).
+    """
+    def on_ring(box: tuple[int, int, int, int]) -> bool:
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        return any(b.r_in - 2 <= math.hypot(x - b.cx, y - b.cy) <= b.r_out + 2 for b in bands)
+
+    entries = _legend_entries_in_layout(image, legend)
+    real = [e for e in entries if e.marker_bbox and e.rgb and not on_ring(e.marker_bbox)]
+    side = float(np.median([e.marker_bbox[2] - e.marker_bbox[0] for e in real])) if real else 0.0
+    palette, boxes = [], []
+    for entry in entries:
+        rgb = None
+        if entry in real and entry.marker_bbox[2] - entry.marker_bbox[0] >= 0.5 * side:
+            rgb = entry.rgb
+        elif side and _legend_terms(legend):
+            rgb = pale_marker_color(arr, entry.text_bbox, side)
+        if rgb:
+            palette.append((entry.text, rgb))
+        if rgb or _legend_terms(legend):  # tự phát hiện: chữ không có ô màu thật có thể là chữ trên vành
+            boxes.append(entry.text_bbox)
+    return palette, boxes
+
+
+def _ring_texts(lines: list, used: list[tuple[int, int, int, int]], charts: list) -> list[list[str]]:
+    """Chữ nằm trên từng vành hoặc ở tâm (vd "Q4.2025", "2019"), để biết vành nào ứng với gì.
+
+    Args:
+        lines: Các dòng OCR.
+        used: Hộp chữ đã là tên chú giải.
+        charts: Danh sách biểu đồ (mỗi biểu đồ là danh sách vành).
+
+    Returns:
+        Danh sách chữ theo từng vành (thứ tự duỗi phẳng của `charts`).
+    """
+    texts: list[list[str]] = []
+    for chart in charts:
+        hole = chart[-1].r_in
+        for band in chart:
+            found = []
+            for det in lines:
+                x, y = (det.bbox[0] + det.bbox[2]) / 2, (det.bbox[1] + det.bbox[3]) / 2
+                distance = math.hypot(x - band.cx, y - band.cy)
+                inside = band.r_in <= distance <= band.r_out or distance < hole
+                overlaps = any(det.bbox[0] < u[2] and det.bbox[2] > u[0] and det.bbox[1] < u[3] and det.bbox[3] > u[1]
+                               for u in used)
+                if inside and not overlaps and len(det.text.strip()) > 1:
+                    found.append(det.text.strip())
+            texts.append(found)
+    return texts
+
+
+def _ring_positions(charts: list) -> list[str]:
+    """Mô tả vị trí từng vành ("outer", "left chart, inner"...).
+
+    Args:
+        charts: Danh sách biểu đồ.
+
+    Returns:
+        Mô tả theo thứ tự duỗi phẳng.
+    """
+    sides = {1: [""], 2: ["left chart", "right chart"], 3: ["left chart", "middle chart", "right chart"]}
+    chart_names = sides.get(len(charts), [f"chart {i}" for i in range(len(charts))])
+    out = []
+    for name, chart in zip(chart_names, charts):
+        depth = {1: [""], 2: ["outer", "inner"], 3: ["outer", "middle", "inner"]}.get(
+            len(chart), [f"ring {i} from outside" for i in range(len(chart))])
+        out += [", ".join(p for p in (name, d) if p) or "only ring" for d in depth]
+    return out
+
+
+def _ring_visual(image: Image.Image, bands: list, sectors: list, names: list) -> Image.Image:
+    """Ảnh kiểm chứng: đường tròn đo, ranh giới múi, phần trăm và số thứ tự vành.
+
+    Args:
+        image: Ảnh gốc.
+        bands: Các vành.
+        sectors: Múi theo từng vành.
+        names: Tên theo từng vành.
+
+    Returns:
+        Ảnh đã vẽ.
+    """
+    vis = image.copy()
+    draw = ImageDraw.Draw(vis)
+    size = max(12, int(min(image.size) * 0.018))
+    font = get_font(size)
+    for i, (band, parts) in enumerate(zip(bands, sectors)):
+        r = band.r_mid
+        draw.ellipse([band.cx - r, band.cy - r, band.cx + r, band.cy + r], outline=(0, 0, 0), width=2)
+        inner = band.r_in or 0.0
+        for sector in parts:
+            a = math.radians(sector.start)
+            draw.line([band.cx + inner * math.sin(a), band.cy - inner * math.cos(a),
+                       band.cx + band.r_out * math.sin(a), band.cy - band.r_out * math.cos(a)], fill=(0, 0, 0), width=2)
+            if sector.sweep >= 10:  # múi mỏng hơn không đủ chỗ ghi số
+                m = math.radians(sector.mid)
+                draw.text((band.cx + r * math.sin(m), band.cy - r * math.cos(m)), f"{sector.sweep / 3.6:.1f}",
+                          fill=(0, 0, 0), font=font, anchor="mm", stroke_width=3, stroke_fill=(255, 255, 255))
+        draw_label(draw, (band.cx - size, band.cy - band.r_out + 4), f"rings[{i}]", size=size)
+    return add_caption_banner(vis, "get_ring_sectors: percent of each ring, measured by angle", 14)
+
+
+@chart_tool("chart_specific")
+def get_ring_sectors(image: Image.Image, legend: list[str] | None = None) -> tuple[Image.Image, list]:
+    """Đo phần trăm mọi múi của biểu đồ tròn / vành khuyên, riêng từng vành.
+
+    Tên múi lấy theo màu ô chú giải; nhãn đặt trên múi hoặc quanh vành thì ghép theo vị trí (vành trong khớp theo màu).
+
+    Args:
+        image: Ảnh biểu đồ GỐC (còn chú giải).
+        legend: Tên mục chú giải (metadata["legend"]); None = tự phát hiện.
+
+    Returns:
+        (ảnh kiểm chứng, rings): `rings[i]` = {"position": "outer"/"inner"/"left chart"..., "text": chữ trên vành hoặc
+        ở tâm, "values": {tên mục: phần trăm của vành đó}}.
+
+    Raises:
+        ValueError: Không tìm được hình tròn / vành đủ vòng.
+    """
+    image = ensure_pil(image).convert("RGB")
+    arr = np.asarray(image)
+    W, H = image.size
+    exclude = [box for box in (layout_box("title", image), layout_box("legend", image))
+               if box and (box[2] - box[0]) * (box[3] - box[1]) < _EXCLUDE_MAX_AREA * W * H]
+    measured = [[(band, read_sectors(arr, band)) for band in chart] for chart in find_bands(arr, exclude)]
+    measured = [[(band, parts) for band, parts in chart if parts] for chart in measured]
+    charts = [[band for band, _ in chart] for chart in measured if chart]  # bỏ vành không đủ vòng
+    if not charts:
+        raise ValueError("get_ring_sectors: không tìm được hình tròn/vành khuyên đủ vòng (vd múi tách rời, hình 3D). "
+                         "Đo bằng compute_segment_area.")
+    bands = [band for chart in charts for band in chart]
+    sectors = [parts for chart in measured for _, parts in chart]
+
+    lines = get_vision_registry().run_ocr(image, level="line")
+    terms = _legend_terms(legend)
+    names: list[list[str | None]] = [[None] * len(parts) for parts in sectors]
+    used: list[tuple[int, int, int, int]] = []
+    palette: list[tuple[str, tuple[int, int, int]]] = []
+    notes: list[str] = []
+    boxes = _name_lines(lines, terms) if terms and len(charts) == 1 else {}
+    around = _labels_around(boxes, bands[0]) if boxes else []
+    if around:
+        names[0] = assign_by_position(sectors[0], around)
+        palette = [(name, sector.rgb) for name, sector in zip(names[0], sectors[0]) if name]
+        used = list(boxes.values())
+        notes.append(f"nhãn nằm trên/quanh vành: tên múi của {_ring_positions(charts)[0]} ghép theo vị trí nhãn. "
+                     + ("các vành khác theo màu của vành đó." if len(sectors) > 1 else ""))
+    else:
+        palette, used = _ring_legend(image, arr, legend, bands)
+    for i, parts in enumerate(sectors):
+        if not (around and i == 0):
+            names[i] = assign_by_color(parts, palette)
+
+    table = RingTable(notes=notes)
+    for parts, ring_names, position, texts in zip(sectors, names, _ring_positions(charts),
+                                                  _ring_texts(lines, used, charts)):
+        values = Labelled()
+        for sector, name in zip(parts, ring_names):
+            key = name or f"rgb{sector.rgb}"
+            values[key] = round(values.get(key, 0.0) + sector.sweep / 3.6, 2)
+        table.append({"position": position, "text": " ".join(texts), "values": values})
+    named = {name for ring in table for name in ring["values"]}
+    missing = [t for t in terms if t not in named]
+    if missing:
+        table.notes.append(f"không thấy múi cho mục chú giải {missing}; múi chưa đặt tên mang khóa 'rgb(...)'.")
+    vis = _ring_visual(image, bands, sectors, names)
+    emit_visual(vis, f"get_ring_sectors: {len(table)} vành")
     return vis, table

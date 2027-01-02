@@ -37,7 +37,7 @@ from src.prompts.chart_types import canonicalize_chart_type, chart_family
 from src.tools import (analyze_radial_geometry, annotate_legend, arithmetic, axis_localizer, capture_tool_calls,
                        clean_chart_image, compute_bar_height, compute_boxplot_entity, compute_segment_area,
                        configure_tool_cache, estimate_radial_value, get_bar, get_boxplot, get_edgepoints,
-                       get_heatmap_cells, get_marker_rgb, get_radial, interpolate_pixel_to_value, segment_and_mark,
+                       get_heatmap_cells, get_marker_rgb, get_radial, get_ring_sectors, interpolate_pixel_to_value, segment_and_mark,
                        use_chart_layout)
 from src.tools.image_utils import estimate_background_color, is_grayish, to_rgb_array
 from src.tools.models_loader import get_vision_registry
@@ -61,7 +61,7 @@ TOOLS_BY_FAMILY: dict[str, tuple[Callable[..., Any], ...]] = {
     "area": _LEGEND + _POINTS + (arithmetic,),
     "scatter": _LEGEND + _POINTS,
     "bubble": _LEGEND + _POINTS + (compute_segment_area, segment_and_mark),
-    "pie": _LEGEND + (clean_chart_image, compute_segment_area, arithmetic),
+    "pie": _LEGEND + (clean_chart_image, get_ring_sectors, compute_segment_area, arithmetic),
     "treemap": (clean_chart_image, segment_and_mark, compute_segment_area, arithmetic),
     "box": _BOX_TOOLS,
     "candlestick": _BOX_TOOLS,
@@ -389,6 +389,19 @@ def _check_heatmap(out: tuple[Image.Image, dict]) -> str | None:
     return None
 
 
+def _check_rings(out: tuple[Image.Image, list]) -> str | None:
+    """Đánh dấu đáng ngờ khi còn múi không đặt được tên.
+
+    Args:
+        out: Kết quả get_ring_sectors.
+
+    Returns:
+        Lý do, hoặc None.
+    """
+    unnamed = sum(name.startswith("rgb(") for ring in out[1] for name in ring["values"])
+    return f"{unnamed} múi không khớp tên chú giải" if unnamed else None
+
+
 def _check_boxplot_values(values: dict[str, float]) -> str | None:
     """min <= q1 <= median <= q3 <= max."""
     order = [values[k] for k in ("min", "q1", "median", "q3", "max") if k in values]
@@ -637,6 +650,10 @@ def _measure(run: _Checker, result: ImageCheck, image: Image.Image, cleaned: Ima
             if reason:
                 result.notes.append(f"{step}: {reason}")
     elif family == "pie":
+        with use_chart_layout(meta, image):  # tool đo theo góc đọc ảnh gốc (cần chữ chú giải)
+            out = run.call(get_ring_sectors, "mọi vành", image, legend=meta.get("legend"), check=_check_rings)
+        if out:
+            result.notes.append(repr(out[1]))
         whole = run.call(compute_segment_area, "toàn biểu đồ", cleaned,
                          check=lambda o: "diện tích 0" if o[1] <= 0 else None)
         shares: list[float] = []

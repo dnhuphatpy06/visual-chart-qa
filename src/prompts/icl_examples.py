@@ -203,23 +203,26 @@ ICL_EXAMPLES: dict[str, ICLExample] = {
     ),
     # ----------------------------------------------------------------- Pie / ring
     "pie": ICLExample(
-        "Below is an example with an unannotated pie chart (percentage = category pixels / all chart pixels).",
-        "Ví dụ với biểu đồ tròn không ghi số (phần trăm = pixel hạng mục / pixel toàn biểu đồ).",
-        "What percentage of devices are PCs?",
-        "Thiết bị PC chiếm bao nhiêu phần trăm?",
+        "Below is an example with an unannotated pie / donut chart (get_ring_sectors measures every ring on its own).",
+        "Ví dụ với biểu đồ tròn / vành khuyên không ghi số (get_ring_sectors đo riêng từng vành).",
+        "In 2024, by how many percentage points is the share of PCs higher than that of Tablets?",
+        "Năm 2024, tỉ lệ PC cao hơn tỉ lệ Tablet bao nhiêu điểm phần trăm?",
         (
-            _S("I need the color of PC from the legend.", "Tôi cần màu của PC từ chú giải.",
-               'legend_image, labeled_legend, bbox_mapping = annotate_legend(chart_image, legend=metadata.get("legend"))\nrgb = get_marker_rgb(legend_image, bbox_mapping, text_of_interest="PC")\ndisplay(labeled_legend)\nprint(rgb)',
-               "Execution success. Output: (187, 59, 40)", "Thực thi thành công. Kết quả: (187, 59, 40)"),
-            _S("I remove the title and legend so that only the pie remains, then measure the whole pie and the PC slice.",
-               "Tôi xóa tiêu đề và chú giải để chỉ còn hình tròn, rồi đo toàn bộ hình tròn và múi PC.",
-               'cleaned = clean_chart_image(chart_image, title=metadata.get("title"), legend=metadata.get("legend"))\nvis_total, total = compute_segment_area(cleaned, measure="pixels")\nvis_pc, pc = compute_segment_area(cleaned, filter_rgb=rgb, measure="pixels")\nprint(total, pc)',
-               "Execution success. Output: 87400 35000. The verification images show the whole pie and only the PC slice highlighted.",
-               "Thực thi thành công. Kết quả: 87400 35000. Ảnh kiểm chứng tô toàn hình tròn và chỉ múi PC."),
-            _S("Both highlights are correct. I compute the percentage.", "Cả hai vùng tô đều đúng. Tôi tính phần trăm.",
-               'print(arithmetic(pc, total, "percentage"))', "Execution success. Output: 40.05", "Thực thi thành công. Kết quả: 40.05"),
+            _S("I measure all sectors with one call and check the verification image to see which ring is 2024.",
+               "Tôi đo mọi múi bằng một lần gọi và xem ảnh kiểm chứng để biết vành nào là 2024.",
+               'vis, rings = get_ring_sectors(chart_image, legend=metadata.get("legend"))\ndisplay(vis)\nprint(rings)',
+               "Execution success. Output: 2 ring(s); values = percent of that ring (sum 100)\n"
+               "rings[0] (outer) text='2024': PC: 40.1 | Phone: 35 | Tablet: 24.9\n"
+               "rings[1] (inner) text='2023': PC: 45 | Phone: 33.2 | Tablet: 21.8",
+               "Thực thi thành công. Kết quả: 2 ring(s); values = percent of that ring (sum 100)\n"
+               "rings[0] (outer) text='2024': PC: 40.1 | Phone: 35 | Tablet: 24.9\n"
+               "rings[1] (inner) text='2023': PC: 45 | Phone: 33.2 | Tablet: 21.8"),
+            _S("rings[0] is 2024. A difference in percentage points is a subtraction of the two values of that ring.",
+               "rings[0] là năm 2024. Chênh lệch điểm phần trăm là phép trừ hai giá trị của cùng vành đó.",
+               "v = rings[0]['values']\nprint(arithmetic(v['PC'], v['Tablet'], 'subtract'))",
+               "Execution success. Output: 15.2", "Thực thi thành công. Kết quả: 15.2"),
         ),
-        "40.05",
+        "15.2",
     ),
     # ----------------------------------------------------------------- Heatmap
     "heatmap": ICLExample(

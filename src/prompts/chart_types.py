@@ -22,6 +22,22 @@ import re
 from dataclasses import dataclass
 
 
+# Biểu đồ tròn và vành khuyên dùng chung: metadata gọi cả hai là "pie"
+PIE_STRATEGY_EN = (
+    "Printed values: read them. Otherwise call get_ring_sectors(chart_image, legend=metadata.get('legend')) ONCE and "
+    "compute on rings[i]['values'] (already percentages of ring i; never add up sectors of different rings). Choose the "
+    "ring by rings[i]['text'] / ['position'] and the verification image; use the exact names shown. A difference in "
+    "percentage points is a plain subtraction. Only if the tool raises an error: compute_segment_area for the whole "
+    "chart and for the category color -> arithmetic(part, total, 'percentage')."
+)
+PIE_STRATEGY_VI = (
+    "Có số in sẵn: đọc trực tiếp. Nếu không: gọi get_ring_sectors(chart_image, legend=metadata.get('legend')) MỘT lần "
+    "rồi tính trên rings[i]['values'] (đã là phần trăm của vành i; không cộng múi của các vành khác nhau). Chọn vành theo "
+    "rings[i]['text'] / ['position'] và ảnh kiểm chứng; dùng đúng tên in ra. Chênh lệch điểm phần trăm là phép trừ. Chỉ "
+    "khi tool báo lỗi: compute_segment_area cho toàn biểu đồ và cho màu hạng mục -> arithmetic(part, total, 'percentage')."
+)
+
+
 @dataclass(frozen=True)
 class ChartTypeInfo:
     """Thông tin một loại biểu đồ.
@@ -142,15 +158,15 @@ CHART_TYPES: dict[str, ChartTypeInfo] = {
             "pie", "pie", "pie chart", "biểu đồ tròn",
             "A circle divided into sectors; each sector's ANGLE/AREA is proportional to its share of the total.",
             "Hình tròn chia thành các múi; GÓC/DIỆN TÍCH mỗi múi tỉ lệ với phần của nó trong tổng.",
-            "clean_chart_image (remove title/legend) -> compute_segment_area for the whole chart and for the category color -> arithmetic(part, total, 'percentage').",
-            "clean_chart_image (xóa tiêu đề/chú giải) -> compute_segment_area cho toàn biểu đồ và cho màu hạng mục -> arithmetic(part, total, 'percentage').",
+            PIE_STRATEGY_EN,
+            PIE_STRATEGY_VI,
         ),
         ChartTypeInfo(
             "ring", "pie", "donut / ring chart", "biểu đồ vành khuyên",
             "A pie chart with a hollow center; multi-ring charts stack several rings (each ring is its own distribution).",
             "Biểu đồ tròn rỗng tâm; biểu đồ nhiều vòng xếp nhiều vành (mỗi vành là một phân phối riêng).",
-            "Same as pie (pixel ratio of the category color over all colored pixels of the same ring); for multi-ring charts use segment_and_mark and select masks of one ring.",
-            "Như biểu đồ tròn (tỉ lệ pixel màu hạng mục trên tổng pixel có màu của cùng vành); nhiều vòng: dùng segment_and_mark và chọn mask của một vành.",
+            PIE_STRATEGY_EN,
+            PIE_STRATEGY_VI,
         ),
         ChartTypeInfo(
             "rose", "radial", "rose (Nightingale) chart", "biểu đồ hoa hồng (Nightingale)",
