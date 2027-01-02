@@ -4,6 +4,7 @@ MLLM trả `metadata["title_bbox"]` / `metadata["legend_bbox"]` dạng [x1, y1, 
 (src/prompts/metadata_prompt.py, `BBOX_LINE_*`). Executor bọc mỗi khối code của agent trong `use_chart_layout`, nên
 annotate_legend / clean_chart_image biết vùng chú giải và tiêu đề mà model không phải truyền thêm tham số (chữ ký tool
 giữ như paper).
+`metadata["color_bar_tickers"]` (mốc thang màu) cũng đi đường này cho get_heatmap_cells.
 `metadata["x_axis_tickers"]` / `["y_axis_tickers"]` đi cùng đường này: get_bar / compute_bar_height dùng để nhận ra cột
 ngang, và get_bar suy vị trí cột theo thứ tự nhãn khi OCR không đọc được nhãn.
 
@@ -44,6 +45,7 @@ class ChartLayout:
         aspect: Tỉ lệ W/H của ảnh gốc.
         x_tickers: Mốc trục x theo thứ tự trái -> phải (rỗng = không có).
         y_tickers: Mốc trục y (rỗng = không có).
+        color_bar_tickers: Mốc thang màu (rỗng = không có).
     """
 
     title_bbox: tuple[int, int, int, int] | None
@@ -51,6 +53,7 @@ class ChartLayout:
     aspect: float
     x_tickers: tuple[str, ...] = ()
     y_tickers: tuple[str, ...] = ()
+    color_bar_tickers: tuple[str, ...] = ()
 
 
 _LAYOUT: contextvars.ContextVar[ChartLayout | None] = contextvars.ContextVar("_LAYOUT", default=None)
@@ -103,10 +106,11 @@ def layout_from_metadata(metadata: dict[str, Any] | None, image: Image.Image) ->
     meta = metadata or {}
     title, legend = _as_box(meta.get("title_bbox")), _as_box(meta.get("legend_bbox"))
     x_tickers, y_tickers = _as_tickers(meta.get("x_axis_tickers")), _as_tickers(meta.get("y_axis_tickers"))
-    if title is None and legend is None and not x_tickers and not y_tickers:
+    color_bar = _as_tickers(meta.get("color_bar_tickers"))
+    if title is None and legend is None and not x_tickers and not y_tickers and not color_bar:
         return None
     return ChartLayout(title_bbox=title, legend_bbox=legend, aspect=image.width / max(1, image.height),
-                       x_tickers=x_tickers, y_tickers=y_tickers)
+                       x_tickers=x_tickers, y_tickers=y_tickers, color_bar_tickers=color_bar)
 
 
 @contextlib.contextmanager
@@ -155,7 +159,7 @@ def layout_tickers(axis: str, image: Image.Image) -> tuple[str, ...]:
     """Mốc trục từ metadata, nếu có bố cục và `image` cùng khung với ảnh gốc.
 
     Args:
-        axis: "x" | "y".
+        axis: "x" | "y" | "color_bar".
         image: Ảnh tool đang xử lý.
 
     Returns:
@@ -164,7 +168,7 @@ def layout_tickers(axis: str, image: Image.Image) -> tuple[str, ...]:
     layout = _LAYOUT.get()
     if layout is None or not _same_frame(layout, image):
         return ()
-    return layout.x_tickers if axis == "x" else layout.y_tickers
+    return {"x": layout.x_tickers, "y": layout.y_tickers, "color_bar": layout.color_bar_tickers}[axis]
 
 
 def layout_box(

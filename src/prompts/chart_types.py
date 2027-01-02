@@ -180,8 +180,8 @@ CHART_TYPES: dict[str, ChartTypeInfo] = {
             "heatmap", "heatmap", "heatmap", "bản đồ nhiệt (heatmap)",
             "A grid of cells whose COLOR encodes the value via a color bar; values are often printed in the cells.",
             "Lưới ô mà MÀU mã hóa giá trị theo thanh màu; giá trị thường in sẵn trong ô.",
-            "Usually annotated: read the printed value. Otherwise compare the cell color (get_marker_rgb on the cell) with the color bar ticks (metadata['color_bar_tickers']).",
-            "Thường có số in sẵn: đọc trực tiếp. Nếu không: so màu ô (get_marker_rgb) với thang màu (metadata['color_bar_tickers']).",
+            "Printed values: read them. Otherwise call get_heatmap_cells ONCE and compute on table['values']; never crop cells or compute pixel positions yourself. Use the exact names in table['rows'] / table['cols'] and print the list you count. No color bar: pass high_color and compare only within table['compare_within']. Write short code without comments.",
+            "Có số in sẵn: đọc trực tiếp. Nếu không: gọi get_heatmap_cells MỘT lần rồi tính trên table['values']; không tự cắt ô hay tính tọa độ pixel. Dùng đúng tên trong table['rows'] / table['cols'] và in danh sách được đếm. Không có thang màu: truyền high_color và chỉ so trong phạm vi table['compare_within']. Viết code ngắn, không chú thích.",
         ),
         ChartTypeInfo(
             "funnel", "funnel", "funnel chart", "biểu đồ phễu",

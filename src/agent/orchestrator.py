@@ -660,13 +660,15 @@ class ChartOrchestrator:
         return qtype
 
     @staticmethod
-    def route(metadata: dict[str, Any], question_type: str, enable_smart_routing: bool = True) -> RoutingDecision:
+    def route(metadata: dict[str, Any], question_type: str, enable_smart_routing: bool = True,
+              heatmap_always_agent: bool = False) -> RoutingDecision:
         """Smart Routing.
 
         Args:
             metadata: Metadata đã chuẩn hóa.
             question_type: "numeric" | "qualitative".
             enable_smart_routing: False = luôn vào vòng agent (ablation).
+            heatmap_always_agent: True = heatmap không chú thích vào agent cả khi câu hỏi định tính (khác paper).
 
         Returns:
             RoutingDecision.
@@ -675,6 +677,8 @@ class ChartOrchestrator:
             return RoutingDecision(True, "smart_routing_disabled")
         if metadata.get("annotation_type") == "annotated":
             return RoutingDecision(False, "annotated_chart")
+        if heatmap_always_agent and metadata.get("chart_family") == "heatmap":
+            return RoutingDecision(True, "unannotated_heatmap")
         if question_type != "numeric":
             return RoutingDecision(False, "qualitative_question")
         return RoutingDecision(True, "unannotated_numeric")

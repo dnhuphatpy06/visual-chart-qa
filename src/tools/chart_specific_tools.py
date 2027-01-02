@@ -1,4 +1,5 @@
-"""9 Chart-specific Tools theo từng họ biểu đồ (Appendix F, Bảng 5 và N.1.2 của ChartAgent).
+"""Chart-specific Tools theo từng họ biểu đồ: 9 tool của ChartAgent (Appendix F, Bảng 5 và N.1.2) và
+get_heatmap_cells (đồ án thêm, paper không có tool cho heatmap).
 
 | Họ biểu đồ              | Công cụ                                                         |
 |-------------------------|-----------------------------------------------------------------|
@@ -7,6 +8,7 @@
 | Box, Candlestick        | get_boxplot, compute_boxplot_entity                             |
 | Line, Area, Scatter     | get_edgepoints                                                  |
 | Radial bar, Rose, Radar | get_radial, analyze_radial_geometry, estimate_radial_value      |
+| Heatmap                 | get_heatmap_cells (xử lý ảnh ở src/tools/heatmap.py)            |
 
 Mỗi công cụ "nhận thức" (get_bar, compute_bar_height, get_boxplot, compute_boxplot_entity,
 get_edgepoints, get_radial) tự phát một ảnh trực quan qua `emit_visual` (khoanh đối tượng tìm được,
@@ -56,17 +58,22 @@ from src.tools.image_utils import (
     ensure_pil,
     estimate_background_color,
     foreground_mask,
+    get_font,
     highlight_mask,
     is_grayish,
     rectangularity,
     to_rgb_array,
 )
+from src.tools.heatmap import (COLOR_REFS, MAX_SCALE_DISTANCE, HeatmapTable, Labelled, bar_outer_edge, bar_strip,
+                               cell_colors, color_name, color_order, find_color_bar, find_grid, fit_scale,
+                               match_to_bar, normalize_color_name, tick_marks)
 from src.tools.layout import layout_box, layout_tickers
 from src.tools.line_trace import LinePoints, LineTrace, line_ink, trace_line
 from src.tools.models_loader import get_vision_registry
 from src.tools.text_utils import compact_label, fuzzy_score, looks_like_year, parse_tick_value
 from src.tools.tracing import chart_tool, emit_visual
 from src.tools.universal_tools import (
+    _numeric_detections,
     axis_localizer,
     filter_masks,
     find_text_boxes,
@@ -1822,3 +1829,216 @@ def estimate_radial_value(
     if r_outer <= 0:
         raise ValueError("Bán kính vòng ngoài r_outer phải lớn hơn 0.")
     return float(r_max) / float(r_outer) * float(reference_circle_value)
+
+
+# =============================================================================
+# Heatmap
+# =============================================================================
+def _axis_names(labels: list[str], count: int, prefix: str, what: str, notes: list[str]) -> list[str]:
+    """Tên hàng / cột theo nhãn; lệch số lượng thì đặt tên theo chỉ số và ghi chú.
+
+    Args:
+        labels: Nhãn theo thứ tự (rỗng = không có).
+        count: Số ô tìm thấy trên ảnh.
+        prefix: "row" | "col".
+        what: Tên tham số để nhắc trong ghi chú.
+        notes: Danh sách ghi chú (được bổ sung).
+
+    Returns:
+        Danh sách `count` tên không trùng.
+    """
+    if len(labels) != count:
+        given = f"nhận {len(labels)} nhãn nhưng ảnh có {count}" if labels else "chưa có nhãn"
+        notes.append(f"{what}: {given}; tạm đặt {prefix}0..{prefix}{count - 1}, truyền {what} đọc từ ảnh.")
+        return [f"{prefix}{i}" for i in range(count)]
+    names: list[str] = []
+    for label in labels:
+        name, k = label, 2
+        while name in names:
+            name, k = f"{label} ({k})", k + 1
+        names.append(name)
+    return names
+
+
+def _scale_from_ticks(arr: np.ndarray, bar: tuple[int, int, int, int]) -> tuple[float, float] | None:
+    """Thang giá trị từ vạch mốc trên ảnh ghép với mốc thang màu của metadata (trên là lớn).
+
+    Args:
+        arr: Ảnh RGB.
+        bar: Hộp thang màu.
+
+    Returns:
+        (a, b) với value = a*y + b, hoặc None khi số vạch khác số mốc hay không thẳng hàng.
+    """
+    image = Image.fromarray(arr)
+    hint = number_lang_hint()
+    values = [parse_tick_value(t, hint) for t in layout_tickers("color_bar", image)]
+    marks, _length = tick_marks(arr, bar)
+    if len(values) < 2 or any(v is None for v in values) or len(values) != len(marks):
+        return None
+    return fit_scale(list(zip(sorted((float(v) for v in values), reverse=True), marks)))
+
+
+def _scale_from_ocr(arr: np.ndarray, bar: tuple[int, int, int, int]) -> tuple[float, float] | None:
+    """Thang giá trị từ OCR các số bên phải thang màu (cắt bỏ vạch mốc để vạch không thành dấu trừ).
+
+    Args:
+        arr: Ảnh RGB.
+        bar: Hộp thang màu.
+
+    Returns:
+        (a, b) hoặc None.
+    """
+    H, W = arr.shape[:2]
+    x1 = bar_outer_edge(arr, bar)
+    x1 += tick_marks(arr, bar)[1] + 1
+    x2 = min(W, x1 + max(70, int(0.15 * W)))
+    y1, y2 = max(0, bar[1] - 25), min(H, bar[3] + 25)
+    if x2 - x1 < 8:
+        return None
+    try:
+        words = get_vision_registry().run_ocr(Image.fromarray(arr[y1:y2, x1:x2]), level="word")
+    except Exception:  # noqa: BLE001 - OCR hỏng thì coi như không đọc được mốc
+        return None
+    return fit_scale([(value, y1 + det.center[1]) for value, det in _numeric_detections(words, number_lang_hint())])
+
+
+def _heatmap_values(arr: np.ndarray, colors: np.ndarray, bar: tuple[int, int, int, int] | None,
+                    high_color: str | None, notes: list[str]) -> tuple[list[list[float | None]], str, str]:
+    """Quy màu từng ô ra giá trị (có thang màu) hoặc điểm thứ tự (không có).
+
+    Args:
+        arr: Ảnh RGB.
+        colors: Màu ô (hàng, cột, 3).
+        bar: Hộp thang màu (None = không có).
+        high_color: Màu ứng với giá trị lớn do model chỉ định.
+        notes: Danh sách ghi chú (được bổ sung).
+
+    Returns:
+        (giá trị theo hàng, nguồn, phạm vi được so sánh).
+
+    Raises:
+        ValueError: Không đọc được mốc / không có thang màu mà thiếu `high_color`.
+    """
+    high = normalize_color_name(high_color) if high_color is not None else None
+    if bar is not None:
+        scale = _scale_from_ticks(arr, bar)
+        how = "vạch mốc + mốc metadata"
+        if scale is None:
+            scale, how = _scale_from_ocr(arr, bar), "OCR mốc"
+        ys, strip = bar_strip(arr, bar)
+        pos, dist = match_to_bar(colors, ys, strip)
+        far = dist > MAX_SCALE_DISTANCE
+        if scale is not None:
+            values = scale[0] * pos + scale[1]
+            if far.any():
+                notes.append(f"{int(far.sum())} ô có màu không nằm trên thang màu (giá trị None).")
+            notes.append(f"giá trị quy từ thang màu ({how}), sai số nhỏ.")
+            rows = [[None if far[r, c] else float(f"{values[r, c]:.4g}") for c in range(values.shape[1])]
+                    for r in range(values.shape[0])]
+            return rows, "color_bar", "all"
+        if high is None:
+            marks = len(tick_marks(arr, bar)[0])
+            known = len(layout_tickers("color_bar", Image.fromarray(arr)))
+            raise ValueError(f"get_heatmap_cells: thấy thang màu nhưng không đọc được mốc (vạch trên ảnh: {marks}, mốc "
+                             f"metadata: {known}, OCR không đủ). Nếu chỉ cần so sánh/đếm, gọi lại với "
+                             "high_color=<màu ở đầu LỚN của thang> để nhận thứ tự trên thang.")
+        span = float(ys[-1] - ys[0]) or 1.0
+        notes.append("không đọc được mốc: số là vị trí trên thang màu (0 = đáy, 1 = đỉnh), KHÔNG phải giá trị thật.")
+        return ([[None if far[r, c] else round(float((ys[-1] - pos[r, c]) / span), 3) for c in range(pos.shape[1])]
+                 for r in range(pos.shape[0])], "color_bar_position", "all")
+
+    score = color_order(colors)
+    flat = colors.reshape(-1, 3)
+    low_rgb, high_rgb = flat[int(score.argmin())], flat[int(score.argmax())]
+    if high is None:
+        ends = [f"'{color_name(c)}' rgb{tuple(int(v) for v in c)}" for c in (low_rgb, high_rgb)]
+        raise ValueError("get_heatmap_cells: biểu đồ không có thang màu nên chưa biết đầu nào là lớn. Hai đầu dải màu là "
+                         f"{ends[0]} và {ends[1]}. Gọi lại với high_color=<màu ứng với giá trị LỚN>, vd "
+                         f"high_color='{color_name(high_rgb)}' hoặc high_color='{color_name(low_rgb)}'.")
+    ref = np.array(COLOR_REFS[high], dtype=float)
+    if np.linalg.norm(low_rgb - ref) < np.linalg.norm(high_rgb - ref):
+        score = 1.0 - score
+    notes.append("không có thang màu: số chỉ là THỨ TỰ màu (0-1), không phải giá trị; chỉ so các ô trong cùng một cột "
+                 "(nếu biểu đồ tô màu theo hàng thì chỉ so trong hàng).")
+    return ([[round(float(v), 3) for v in row] for row in score], "color_rank", "column")
+
+
+def _heatmap_visual(image: Image.Image, grid: Any, values: list[list[float | None]],
+                    bar: tuple[int, int, int, int] | None, source: str) -> Image.Image:
+    """Ảnh kiểm chứng: lưới ô đã tìm, giá trị đọc được trong từng ô, khung thang màu.
+
+    Args:
+        image: Ảnh gốc.
+        grid: Lưới.
+        values: Giá trị theo hàng.
+        bar: Hộp thang màu.
+        source: Nguồn giá trị.
+
+    Returns:
+        Ảnh có banner.
+    """
+    vis = image.copy()
+    draw = ImageDraw.Draw(vis)
+    x1, y1, x2, y2 = grid.box
+    cell_w, cell_h = (x2 - x1) / grid.n_cols, (y2 - y1) / grid.n_rows
+    size = int(max(9, min(cell_h * 0.55, cell_w * 0.25, image.width / 60)))
+    font = get_font(size)
+    for r in range(grid.n_rows):
+        for c in range(grid.n_cols):
+            bx1, by1, bx2, by2 = grid.cell_box(r, c)
+            draw.rectangle([bx1, by1, bx2, by2], outline=(255, 0, 255), width=1)
+            value = values[r][c]
+            text = "?" if value is None else f"{value:.3g}"
+            if cell_h >= 10:
+                draw.text(((bx1 + bx2) / 2, (by1 + by2) / 2), text, font=font, anchor="mm", fill=(0, 0, 0),
+                          stroke_width=2, stroke_fill=(255, 255, 255))
+    if bar is not None:
+        draw.rectangle([bar[0] - 2, bar[1] - 2, bar[2] + 2, bar[3] + 2], outline=(255, 0, 255), width=2)
+    order_only = "" if source == "color_bar" else " - numbers are color ORDER (0-1), NOT values"
+    return add_caption_banner(vis, f"get_heatmap_cells: {grid.n_rows} rows x {grid.n_cols} cols, source={source}{order_only}", 14)
+
+
+@chart_tool("chart_specific")
+def get_heatmap_cells(
+    image: Image.Image,
+    row_labels: list[str] | None = None,
+    col_labels: list[str] | None = None,
+    high_color: str | None = None,
+) -> tuple[Image.Image, dict]:
+    """Đọc toàn bộ heatmap thành bảng giá trị theo tên hàng và cột.
+
+    Args:
+        image: Ảnh biểu đồ gốc.
+        row_labels: Tên hàng từ trên xuống (mặc định: mốc trục y của metadata).
+        col_labels: Tên cột từ trái sang (mặc định: mốc trục x của metadata).
+        high_color: Màu ứng với giá trị lớn; chỉ cần khi không có thang màu / không đọc được mốc.
+
+    Returns:
+        (ảnh lưới kèm giá trị, bảng) với bảng["values"][tên hàng][tên cột], "rows", "cols",
+        "source" ("color_bar" | "color_bar_position" | "color_rank"), "compare_within", "note".
+
+    Raises:
+        ValueError: Không tìm được lưới, hoặc thiếu thông tin để biết chiều giá trị.
+    """
+    image = ensure_pil(image).convert("RGB")
+    arr = np.asarray(image)
+    rows = [str(v).strip() for v in row_labels] if row_labels else list(layout_tickers("y", image))
+    cols = [str(v).strip() for v in col_labels] if col_labels else list(layout_tickers("x", image))
+    grid = find_grid(arr, len(rows) or None, len(cols) or None)
+    if grid is None:
+        raise ValueError("get_heatmap_cells: không tìm được lưới ô (cần các ô chữ nhật đều nhau). Nếu biết số hàng/cột, "
+                         "truyền row_labels (trên -> dưới) và col_labels (trái -> phải).")
+    notes: list[str] = []
+    row_names = _axis_names(rows, grid.n_rows, "row", "row_labels", notes)
+    col_names = _axis_names(cols, grid.n_cols, "col", "col_labels", notes)
+    bar = find_color_bar(arr, grid.box)
+    values, source, within = _heatmap_values(arr, cell_colors(arr, grid), bar, high_color, notes)
+    vis = _heatmap_visual(image, grid, values, bar, source)
+    emit_visual(vis, f"get_heatmap_cells: lưới {grid.n_rows}x{grid.n_cols}, source={source}")
+    table = HeatmapTable(
+        rows=row_names, cols=col_names,
+        values=Labelled({name: Labelled(zip(col_names, values[r])) for r, name in enumerate(row_names)}),
+        source=source, compare_within=within, note=" ".join(notes),
+    )
+    return vis, table

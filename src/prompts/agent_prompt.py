@@ -251,7 +251,7 @@ def build_agent_user_prompt(
     """
     vi = lang == "vi"
     if tool_definitions == "summary":
-        tools_text = render_tool_summary(lang, toolset)
+        tools_text = render_tool_summary(lang, toolset, chart_family(chart_type))
     else:
         tools_text = render_tool_definitions(lang, toolset, chart_family(chart_type), mode=tool_definitions)
     parts = [_INSTRUCTION_VI if vi else _INSTRUCTION_EN, tools_text]

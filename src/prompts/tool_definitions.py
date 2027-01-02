@@ -7,6 +7,8 @@ cho phép:
 - Chỉ đưa các tool liên quan tới loại biểu đồ (`tool_definitions: relevant` trong config) để rút ngắn
   prompt cho model 7B; mặc định đưa đủ 16 tool như paper.
 - Thêm 2 tool ảnh cơ bản (crop/zoom) cho ablation E5.
+- `get_heatmap_cells` (paper không có tool cho heatmap) thuộc nhóm `EXTRA_GROUPS`: chỉ đưa vào prompt khi biểu đồ là
+  heatmap, để prompt của các loại khác giữ đúng 16 tool.
 
 Khác paper: chữ ký được chỉnh để KHỚP với cài đặt thật trong src/tools (vd `get_radial` trả về
 `RadialSegment` vừa là bbox vừa mang contour; `analyze_radial_geometry` nhận thêm `ticker_label`
@@ -29,7 +31,8 @@ class ToolDoc:
 
     Attributes:
         name: Tên hàm.
-        group: Nhóm hiển thị ("universal", "pie_treemap", "bar", "box", "line_area_scatter", "radial", "basic").
+        group: Nhóm hiển thị ("universal", "pie_treemap", "bar", "box", "line_area_scatter", "radial", "heatmap",
+            "basic").
         signature: Chữ ký hàm (kèm kiểu trả về).
         desc_en / desc_vi: Mô tả chức năng.
         args: Danh sách (tên, mô tả EN, mô tả VI).
@@ -56,8 +59,12 @@ _GROUP_TITLES = {
     "box": ("Box Plot", "Biểu đồ hộp"),
     "line_area_scatter": ("Line | Area | Scatter Plots", "Biểu đồ đường | miền | phân tán"),
     "radial": ("Radial Bar Plot | Radar", "Biểu đồ cột cực | Radar"),
+    "heatmap": ("Heatmap", "Bản đồ nhiệt"),
     "basic": ("Basic Image Tools", "Công cụ ảnh cơ bản"),
 }
+
+# Nhóm ngoài 16 tool của paper: chỉ đưa vào prompt cho đúng họ biểu đồ
+EXTRA_GROUPS = ("heatmap",)
 
 TOOL_DOCS: tuple[ToolDoc, ...] = (
     # ------------------------------------------------------------------ Universal
@@ -288,6 +295,20 @@ TOOL_DOCS: tuple[ToolDoc, ...] = (
         "float: giá trị ước lượng",
         "radial_value = estimate_radial_value(chart_image, center_x, center_y, r_outer, r_max, reference_circle_value=100)\nprint(radial_value)",
     ),
+    # ------------------------------------------------------------------ Heatmap (đồ án thêm)
+    ToolDoc(
+        "get_heatmap_cells", "heatmap",
+        "def get_heatmap_cells(image: PIL.Image.Image, row_labels: list[str] | None = None, col_labels: list[str] | None = None, high_color: str | None = None) -> tuple[PIL.Image.Image, dict]:",
+        "Reads a whole heatmap into a table: finds the cell grid, takes each cell color and converts it with the color bar. Use it instead of cropping cells or computing pixel positions yourself.",
+        "Đọc cả heatmap thành bảng: tìm lưới ô, lấy màu từng ô và quy ra giá trị theo thang màu. Dùng tool này thay vì tự cắt ô hay tính tọa độ pixel.",
+        (("image (PIL.Image.Image)", "The original chart image", "Ảnh biểu đồ gốc"),
+         ("row_labels (list or None)", "Row names top to bottom; default = y ticks from metadata", "Tên hàng từ trên xuống; mặc định lấy mốc trục y của metadata"),
+         ("col_labels (list or None)", "Column names left to right; default = x ticks from metadata", "Tên cột từ trái sang; mặc định lấy mốc trục x của metadata"),
+         ("high_color (str or None)", "Color of the LARGE values, e.g. 'red'; only needed when there is no color bar", "Màu ứng với giá trị LỚN, vd 'red'; chỉ cần khi không có thang màu")),
+        "tuple: (verification image with the grid and values, table) where table['rows'], table['cols'], table['values'][row][col],\ntable['source'] ('color_bar' = real values; 'color_rank' / 'color_bar_position' = order only, not values),\ntable['compare_within'] ('all' or 'column')",
+        "(ảnh kiểm chứng có lưới và giá trị, bảng) với bảng['rows'], bảng['cols'], bảng['values'][hàng][cột],\nbảng['source'] ('color_bar' = giá trị thật; 'color_rank' / 'color_bar_position' = chỉ là thứ tự),\nbảng['compare_within'] ('all' hoặc 'column' = chỉ so trong cùng cột)",
+        "vis, hm = get_heatmap_cells(chart_image)\ndisplay(vis)\nprint(hm['rows'], hm['cols'])\nprint({r: hm['values'][r][hm['cols'][0]] for r in hm['rows']})",
+    ),
     # ------------------------------------------------------------------ Basic (ablation)
     ToolDoc(
         "crop", "basic",
@@ -330,7 +351,7 @@ FAMILY_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "candlestick": ("box",),
     "radial": ("radial",),
     "radar": ("radial",),
-    "heatmap": (),
+    "heatmap": ("heatmap",),
     "funnel": ("bar", "pie_treemap"),
     "combination": ("bar", "line_area_scatter", "pie_treemap"),
     "histogram": ("bar",),
@@ -341,15 +362,28 @@ def tool_names_for_family(chart_family: str | None) -> list[str]:
     """Danh sách tool (universal + chuyên biệt) phù hợp một họ biểu đồ.
 
     Args:
-        chart_family: Họ biểu đồ (vd "bar"); None/không biết = toàn bộ 16 tool.
+        chart_family: Họ biểu đồ (vd "bar"); None/không biết = toàn bộ 16 tool của paper.
 
     Returns:
         Danh sách tên tool.
     """
     groups = FAMILY_TOOL_GROUPS.get(chart_family or "")
     if groups is None:
-        return [t.name for t in TOOL_DOCS if t.group != "basic"]
+        return _full_names(chart_family)
     return [t.name for t in TOOL_DOCS if t.group == "universal" or t.group in groups]
+
+
+def _full_names(chart_family: str | None) -> list[str]:
+    """16 tool của paper, thêm tool ngoài paper của đúng họ biểu đồ.
+
+    Args:
+        chart_family: Họ biểu đồ.
+
+    Returns:
+        Danh sách tên tool.
+    """
+    extra = set(FAMILY_TOOL_GROUPS.get(chart_family or "", ())) & set(EXTRA_GROUPS)
+    return [t.name for t in TOOL_DOCS if t.group != "basic" and (t.group not in EXTRA_GROUPS or t.group in extra)]
 
 
 def _render_one(doc: ToolDoc, lang: str) -> str:
@@ -399,7 +433,7 @@ def render_tool_definitions(
     if toolset == "basic":
         names = ["crop", "zoom"]
     else:
-        names = tool_names_for_family(chart_family) if mode == "relevant" else [t.name for t in TOOL_DOCS if t.group != "basic"]
+        names = tool_names_for_family(chart_family) if mode == "relevant" else _full_names(chart_family)
         if toolset == "chart+basic":
             names += ["crop", "zoom"]
     parts = ["```python"]
@@ -415,12 +449,13 @@ def render_tool_definitions(
     return "\n".join(parts)
 
 
-def render_tool_summary(lang: str = "en", toolset: str = "chart") -> str:
+def render_tool_summary(lang: str = "en", toolset: str = "chart", chart_family: str | None = None) -> str:
     """Bản rút gọn 1 dòng/tool (dùng khi prompt quá dài, vd model ngữ cảnh ngắn).
 
     Args:
         lang: "en" | "vi".
         toolset: Bộ công cụ.
+        chart_family: Họ biểu đồ (để thêm tool ngoài paper của họ đó).
 
     Returns:
         Danh sách chữ ký, mỗi dòng một tool.
@@ -430,6 +465,7 @@ def render_tool_summary(lang: str = "en", toolset: str = "chart") -> str:
     if toolset == "basic":
         docs = [TOOL_DOCS_BY_NAME["crop"], TOOL_DOCS_BY_NAME["zoom"]]
     else:
-        docs = [t for t in TOOL_DOCS if t.group != "basic" or toolset == "chart+basic"]
+        names = _full_names(chart_family) + (["crop", "zoom"] if toolset == "chart+basic" else [])
+        docs = [TOOL_DOCS_BY_NAME[n] for n in names]
     head = "CÔNG CỤ ĐÃ NẠP SẴN:" if lang == "vi" else "TOOLS PRE-LOADED IN THE NOTEBOOK:"
     return head + "\n" + "\n".join("- " + d.signature.removeprefix("def ").rstrip(":") for d in docs)

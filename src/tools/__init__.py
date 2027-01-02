@@ -2,14 +2,14 @@
 cơ bản cho ablation, cùng hàm dựng namespace cho executor theo bộ công cụ.
 
 Bộ công cụ (`toolset`) dùng trong các thí nghiệm:
-- "chart": 16 công cụ của paper (ChartAgent, E6).
+- "chart": 16 công cụ của paper (ChartAgent, E6) + get_heatmap_cells (đồ án thêm; chỉ mô tả trong prompt heatmap).
 - "chart+basic": 16 công cụ + crop/zoom (biến thể tùy chọn).
 - "basic": chỉ crop/zoom (ablation E5: ReAct + tool ảnh thông thường).
 - "none": không công cụ thị giác, chỉ Python tính toán (ablation E4: ReAct không tool).
 
 Usage:
     from src.tools import CHART_TOOLS_NAMESPACE, tool_names_for
-    print(len(CHART_TOOLS_NAMESPACE))      # 16
+    print(len(CHART_TOOLS_NAMESPACE))      # 17
     print(tool_names_for("basic"))         # ['crop', 'zoom']
 """
 
@@ -24,6 +24,7 @@ from src.tools.chart_specific_tools import (
     get_bar,
     get_boxplot,
     get_edgepoints,
+    get_heatmap_cells,
     get_radial,
 )
 from src.tools.layout import ChartLayout, current_layout, layout_box, use_chart_layout
@@ -67,6 +68,7 @@ CHART_SPECIFIC_TOOLS = {
     "get_radial": get_radial,
     "analyze_radial_geometry": analyze_radial_geometry,
     "estimate_radial_value": estimate_radial_value,
+    "get_heatmap_cells": get_heatmap_cells,  # ngoài 16 tool của paper, chỉ đưa vào prompt cho heatmap
 }
 
 CHART_TOOLS_NAMESPACE = {**UNIVERSAL_TOOLS, **CHART_SPECIFIC_TOOLS}

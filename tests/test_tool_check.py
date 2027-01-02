@@ -66,7 +66,7 @@ def _fake_vision():
 
 
 def test_every_chart_tool_is_exercised() -> None:
-    """Mỗi loại chỉ chạy tool của nó; gộp lại đủ 16 tool; lỗi tool không làm dừng."""
+    """Mỗi loại chỉ chạy tool của nó; gộp lại đủ mọi tool; lỗi tool không làm dừng."""
     seen: set[str] = set()
     with _fake_vision():
         for chart_type in ("bar_chart", "line_chart", "area_chart", "pie_chart", "box", "radar", "heatmap",

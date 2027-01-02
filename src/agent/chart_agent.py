@@ -67,6 +67,7 @@ class ChartAgentConfig:
     lang: str = "en"
     max_steps: int = 10
     enable_smart_routing: bool = True
+    heatmap_always_agent: bool = False
     enable_visual_self_verification: bool = True
     enable_fallback: bool = True
     use_few_shot_icl: bool = True
@@ -298,7 +299,7 @@ class ChartAgent:
             metadata = self._cached_stage(chart_image, "metadata",
                                           lambda: self.orchestrator.extract_metadata(chart_image, trace), trace)
             qtype = self.orchestrator.classify_question(query, trace)
-            decision = self.orchestrator.route(metadata, qtype, cfg.enable_smart_routing)
+            decision = self.orchestrator.route(metadata, qtype, cfg.enable_smart_routing, cfg.heatmap_always_agent)
             trace.stage("routing", use_agent=decision.use_agent, reason=decision.reason,
                         annotation_type=metadata.get("annotation_type"), question_type=qtype)
             out.metadata, out.question_type, out.routing_reason = metadata, qtype, decision.reason

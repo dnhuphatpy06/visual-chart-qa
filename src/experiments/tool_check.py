@@ -37,7 +37,8 @@ from src.prompts.chart_types import canonicalize_chart_type, chart_family
 from src.tools import (analyze_radial_geometry, annotate_legend, arithmetic, axis_localizer, capture_tool_calls,
                        clean_chart_image, compute_bar_height, compute_boxplot_entity, compute_segment_area,
                        configure_tool_cache, estimate_radial_value, get_bar, get_boxplot, get_edgepoints,
-                       get_marker_rgb, get_radial, interpolate_pixel_to_value, segment_and_mark)
+                       get_heatmap_cells, get_marker_rgb, get_radial, interpolate_pixel_to_value, segment_and_mark,
+                       use_chart_layout)
 from src.tools.image_utils import estimate_background_color, is_grayish, to_rgb_array
 from src.tools.models_loader import get_vision_registry
 from src.tools.text_utils import normalize_label, parse_tick_value
@@ -51,7 +52,7 @@ _RADIAL_TOOLS = _LEGEND + (get_radial, analyze_radial_geometry, estimate_radial_
 # compute_bar_height / compute_boxplot_entity gọi axis_localizer bên trong, nên bước trục được kiểm riêng cho dễ tìm lỗi
 _BOX_TOOLS = (get_boxplot, axis_localizer, compute_boxplot_entity)
 
-# Tool của từng họ biểu đồ. Họ không có trong bảng (heatmap, funnel, other) không có tool chuyên biệt lẫn ví dụ ICL.
+# Tool của từng họ biểu đồ. Họ không có trong bảng (funnel, other) không có tool chuyên biệt lẫn ví dụ ICL.
 TOOLS_BY_FAMILY: dict[str, tuple[Callable[..., Any], ...]] = {
     "bar": _LEGEND + (clean_chart_image, get_bar, axis_localizer, compute_bar_height),
     "histogram": _LEGEND + (clean_chart_image, get_bar, axis_localizer, compute_bar_height),
@@ -67,6 +68,7 @@ TOOLS_BY_FAMILY: dict[str, tuple[Callable[..., Any], ...]] = {
     "radial": _RADIAL_TOOLS,
     "radar": _RADIAL_TOOLS,
     "combination": _LEGEND + _POINTS + (get_bar, compute_bar_height),
+    "heatmap": (get_heatmap_cells, segment_and_mark),
 }
 _RADIAL = {"radial", "radar"}
 
@@ -370,6 +372,23 @@ def _check_bar(box: Any, image: Image.Image) -> str | None:
     return None
 
 
+def _check_heatmap(out: tuple[Image.Image, dict]) -> str | None:
+    """Đánh dấu đáng ngờ khi tên hàng/cột phải đặt tạm hoặc không có giá trị thật.
+
+    Args:
+        out: Kết quả get_heatmap_cells.
+
+    Returns:
+        Lý do, hoặc None.
+    """
+    table = out[1]
+    if table["rows"][0] == "row0" or table["cols"][0] == "col0":
+        return "số nhãn không khớp số ô: tên hàng/cột đặt tạm"
+    if table["source"] != "color_bar":
+        return f"chỉ có thứ tự màu (source={table['source']})"
+    return None
+
+
 def _check_boxplot_values(values: dict[str, float]) -> str | None:
     """min <= q1 <= median <= q3 <= max."""
     order = [values[k] for k in ("min", "q1", "median", "q3", "max") if k in values]
@@ -659,7 +678,12 @@ def _measure(run: _Checker, result: ImageCheck, image: Image.Image, cleaned: Ima
                 run.call(estimate_radial_value, step, cleaned, *geometry[1:], reference_circle_value=reference,
                          check=lambda v: f"giá trị {v:.4g} ngoài [0, {reference:g}]"
                          if not 0 <= v <= 1.1 * reference else None)
-    else:  # treemap: đo theo mask; heatmap, funnel, other: chỉ có bước phân đoạn
+    elif family == "heatmap":
+        with use_chart_layout(meta, cleaned):
+            out = run.call(get_heatmap_cells, "cả lưới", cleaned, check=_check_heatmap)
+        if out:
+            result.notes.append(repr(out[1]))
+    else:  # treemap: đo theo mask; funnel, other: chỉ có bước phân đoạn
         if family != "treemap":
             result.notes.append(f"Họ {family!r} không có tool chuyên biệt (và không có ví dụ ICL): chỉ kiểm "
                                 "segment_and_mark (màu ô/tầng nằm ở trường 'rgb' và 'bbox' của mask).")

@@ -124,7 +124,10 @@ def test_toolsets() -> None:
     assert set(TOOLSETS) >= {"none", "basic", "chart", "chart+basic"}
     assert not tools_namespace("none")
     assert set(tools_namespace("basic")) == {"crop", "zoom"}
-    assert len(tools_namespace("chart")) == 16
+    assert len(tools_namespace("chart")) == 17  # 16 tool của paper + get_heatmap_cells
+    assert "get_heatmap_cells" not in render_tool_definitions("vi", "chart", "bar", "full")  # prompt loại khác giữ nguyên
+    assert "get_heatmap_cells" not in render_tool_definitions("vi", "chart", None, "full")
+    assert "get_heatmap_cells" in render_tool_definitions("vi", "chart", "heatmap", "full")
 
 
 def test_vi_chart_type_labels_are_canonical_and_shared() -> None:

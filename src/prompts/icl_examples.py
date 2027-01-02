@@ -6,8 +6,8 @@ MLLM gốc" nhưng không in ra. Đồ án:
 - Giữ nguyên ví dụ cột của paper (rút gọn câu trả lời cuối thành số để khớp bộ chấm).
 - TỰ DỰNG các ví dụ còn lại theo cùng cấu trúc THOUGHT i / ACTION i / OBSERVATION cho các họ:
   bar_horizontal, stacked_bar, line, area, scatter, pie (dùng chung cho ring), treemap, box, candlestick,
-  radial (rose / radial bar), radar, combination. Họ không có ví dụ (heatmap, funnel, other) -> không chèn ICL
-  (đúng như paper).
+  radial (rose / radial bar), radar, combination, heatmap (ví dụ cho get_heatmap_cells, tool đồ án thêm).
+  Họ không có ví dụ (funnel, other) -> không chèn ICL (đúng như paper).
 - Viết khối GUIDELINES (EN/VI) mô tả tự kiểm chứng, phục hồi và FALLBACK.
 
 Mỗi ví dụ lưu dạng dữ liệu (`ICLExample`) để dựng cả bản EN và VI từ cùng một kịch bản code.
@@ -221,6 +221,30 @@ ICL_EXAMPLES: dict[str, ICLExample] = {
         ),
         "40.05",
     ),
+    # ----------------------------------------------------------------- Heatmap
+    "heatmap": ICLExample(
+        "Below is an example with a heatmap whose cells have no printed values.",
+        "Ví dụ với bản đồ nhiệt không in số trong ô.",
+        "In column 'Q3', how many regions are higher than 'Region B'?",
+        "Ở cột 'Q3', có bao nhiêu khu vực cao hơn 'Region B'?",
+        (
+            _S("I read the whole grid with one tool call and check the verification image. I do not crop cells myself.",
+               "Tôi đọc cả lưới bằng một lần gọi tool và xem ảnh kiểm chứng. Tôi không tự cắt ô.",
+               "vis, hm = get_heatmap_cells(chart_image)\ndisplay(vis)\nprint(hm['rows'])\nprint(hm['cols'])\nprint(hm['source'], hm['compare_within'])",
+               "Execution success. Output: ['Region A', 'Region B', 'Region C', 'Region D'] ['Q1', 'Q2', 'Q3'] color_bar all. "
+               "The verification image shows a 4 x 3 grid with one value in each cell. (Without a color bar the tool asks "
+               "for high_color; call it again with the color of the large values.)",
+               "Thực thi thành công. Kết quả: ['Region A', 'Region B', 'Region C', 'Region D'] ['Q1', 'Q2', 'Q3'] color_bar all. "
+               "Ảnh kiểm chứng là lưới 4 x 3, mỗi ô một giá trị. (Không có thang màu thì tool yêu cầu high_color; gọi lại "
+               "với màu ứng với giá trị lớn.)"),
+            _S("The grid matches the chart. I take column 'Q3' by name and list the regions above 'Region B'.",
+               "Lưới khớp với biểu đồ. Tôi lấy cột 'Q3' theo tên và liệt kê các khu vực cao hơn 'Region B'.",
+               "col = {r: hm['values'][r]['Q3'] for r in hm['rows']}\nhigher = [r for r, v in col.items() if v > col['Region B']]\nprint(col)\nprint(higher, len(higher))",
+               "Execution success. Output: {'Region A': 71.2, 'Region B': 48.5, 'Region C': 33.0, 'Region D': 64.9} ['Region A', 'Region D'] 2",
+               "Thực thi thành công. Kết quả: {'Region A': 71.2, 'Region B': 48.5, 'Region C': 33.0, 'Region D': 64.9} ['Region A', 'Region D'] 2"),
+        ),
+        "2",
+    ),
     # ----------------------------------------------------------------- Treemap
     "treemap": ICLExample(
         "Below is an example with a treemap without printed values.",
@@ -341,6 +365,7 @@ _EXAMPLE_FOR: dict[str, str] = {
     "box": "box", "candlestick": "candlestick",
     "radial": "radial", "radar": "radar",
     "combination": "combination",
+    "heatmap": "heatmap",
 }
 
 ICL_GUIDELINES_EN = """GUIDELINES (self-verification, recovery and fallback):

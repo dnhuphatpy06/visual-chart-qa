@@ -34,6 +34,9 @@ agent:
   temperature: 0.0
   # --- Các thành phần của ChartAgent (bật/tắt từng thành phần) ---
   enable_smart_routing: true          # tắt = mọi câu hỏi đều vào vòng ReAct
+  # Heatmap không chú thích luôn vào vòng agent (kể cả câu định tính) để dùng get_heatmap_cells. KHÁC paper (câu định
+  # tính trả lời thẳng); mặc định tắt. Bật: --set agent.heatmap_always_agent=true
+  heatmap_always_agent: false
   enable_visual_self_verification: true  # tắt = không đưa ảnh trung gian của tool lại cho MLLM
   enable_fallback: true               # tắt = không quay về MLLM gốc khi tool thất bại / hết vòng
   use_few_shot_icl: true              # tắt = không chèn ví dụ ICL theo loại biểu đồ
