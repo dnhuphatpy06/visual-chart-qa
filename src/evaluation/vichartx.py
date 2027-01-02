@@ -78,6 +78,8 @@ _SCALE_RES = [(re.compile(p + r"(?![a-z0-9/])"), f) for p, f in _SCALES]
 _UNIT_RES = [(re.compile(p + r"(?![a-z0-9])"), u) for p, u in _UNITS]
 _COMPAT = {frozenset(("pct", "pp")), frozenset(("pp", "point"))}
 _YEAR = re.compile(r"(?:19|20)\d\d")
+_POSITION_WORDS = re.compile(r"(?<!\w)(?:đầu|giữa|cuối)(?!\w)")
+_END_OF_PERIOD = re.compile(r"(?<!\w)cuối\s+(?=(?:tháng|quý|th|t\s*\d|q\s*\d)(?!\w)|(?:t|q)\d)")
 # Mã kỳ kèm năm chép từ nhãn trục: "J-21", "Jan-21", "T1.21", "Q1/2021", "01/21" (số thuần không nhận dấu chấm)
 _PERIOD_CODE = re.compile(
     r"(?:(?:[a-z]{1,3}|t\d{1,2}|q[1-4])\s*[-./']\s*|\d{1,2}\s*[-/]\s*)(?P<year>(?:19|20)\d\d|\d\d)", re.I)
@@ -195,12 +197,15 @@ def _numeric_match(p, g, tol, allow_ratio):
 
 def _canon(text):
     """Dạng chuẩn để so chữ: chữ thường, bỏ dấu tiếng Việt/dấu câu/khoảng trắng, số thứ tự đầu câu ("3. "),
-    "Th3"/"Tháng 3" → "t3", năm 20xx → 2 số cuối khi đi kèm chữ/số khác ("Q1 2024" ≡ "Q1 24")."""
+    "Th3"/"Tháng 3" → "t3", "Quý 1" → "q1", bỏ "năm" đứng trước năm bốn chữ số ("Quý 1 năm 2023" ≡ "Quý 1/2023"),
+    năm 20xx → 2 số cuối khi đi kèm chữ/số khác ("Q1 2024" ≡ "Q1 24")."""
     s = unicodedata.normalize("NFKC", str(text or "")).lower()
     s = re.sub(r"(?<!\w)(?:ở|tại)(?!\w)", " ", s)  # từ đệm: "Non mall ở Q4.2025" ≡ "Non mall Q4.2025"
+    s = re.sub(r"(?<!\w)năm\s+(?=(?:19|20)\d\d(?!\d))", "", s)  # có dấu: không đụng tới "Nam" (Việt Nam 2023)
     s = strip_accents(s).strip()
     s = re.sub(r"^\d+[.)]\s+", "", s)
     s = re.sub(r"\b(?:thang|th|t)\s*(\d{1,2})\b", r"t\1", s)
+    s = re.sub(r"\bquy\s*([1-4])\b", r"q\1", s)
     toks = re.findall(r"[^\W_]+", s)
     if len(toks) > 1:
         toks = [t[2:] if re.fullmatch(r"20\d\d", t) else t for t in toks]
@@ -222,6 +227,9 @@ def _variants(text):
 def _text_match(pred, label):
     """So nhãn chữ chính xác (không phân biệt hoa-thường, dấu tiếng Việt, dấu câu, khoảng trắng)."""
     labels = {_canon(v) for v in _variants(label)} - {""}
+    # "cuối tháng 10/2024" trả lời cho mốc "Tháng 10/2024"; đáp án có nói đầu/giữa/cuối thì phải khớp đúng từ đó
+    if not _POSITION_WORDS.search(unicodedata.normalize("NFC", str(label)).lower()):
+        pred = _END_OF_PERIOD.sub("", unicodedata.normalize("NFC", str(pred)).lower())
     return any(_canon(v) in labels for v in _variants(pred))
 
 

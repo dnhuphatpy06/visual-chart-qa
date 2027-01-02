@@ -50,7 +50,7 @@ from src.agent.trace import TraceRecorder
 from src.agent.types import SystemOutput
 from src.mllm.base import BaseMLLM, MultimodalMessage
 from src.prompts import get_prompts
-from src.prompts.answer_parsing import parse_free_answer
+from src.prompts.answer_parsing import extract_final_answer, parse_free_answer
 from src.prompts.icl_examples import icl_key_for
 
 # Khóa metadata không đưa vào prompt của agent (khóa nội bộ hoặc chỉ để tool dùng ngầm)
@@ -246,8 +246,20 @@ class ChartAgent:
             (đáp án đã tách, phản hồi thô).
         """
         prompt = self.prompts.baseline(self.cfg.direct_answer_style).format(query=query)
-        resp = traced_generate(self.mllm, [MultimodalMessage("user", prompt, [image])], purpose=purpose, trace=trace,
-                               max_tokens=self.cfg.direct_max_tokens)
+        messages = [MultimodalMessage("user", prompt, [image])]
+        resp = traced_generate(self.mllm, messages, purpose=purpose, trace=trace, max_tokens=self.cfg.direct_max_tokens)
+        used = (getattr(self.mllm, "last_usage", None) or {}).get("completion_tokens") or 0
+        if used >= self.cfg.direct_max_tokens and extract_final_answer(resp) is None:
+            # Bị cắt giữa lập luận: dòng cuối là câu dở dang, không phải đáp án -> xin riêng đáp án trong một lượt ngắn
+            messages += [MultimodalMessage("assistant", resp), MultimodalMessage("user", self.prompts.force_answer)]
+            try:
+                closing = traced_generate(self.mllm, messages, purpose=f"{purpose}_close", trace=trace,
+                                          max_tokens=self.cfg.force_max_tokens, log_prompt=False)
+            except Exception:  # noqa: BLE001 - lượt xin đáp án hỏng thì giữ phản hồi đầu
+                closing = ""
+            answer = extract_final_answer(closing)
+            if answer is not None:
+                return answer, f"{resp}\n\n{closing}"
         return parse_free_answer(resp, self.cfg.direct_answer_style), resp
 
     def _observation(self, res: ExecutionResult, n_images: int, attached: bool) -> str:

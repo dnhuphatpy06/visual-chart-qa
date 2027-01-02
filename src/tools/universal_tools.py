@@ -500,12 +500,27 @@ def _looks_like_legend_line(line: str, term: str, terms: list[str]) -> bool:
     return total > 0 and len(rest.replace(" ", "")) <= total / 2
 
 
+def _name_tier(term: str, line: str) -> int:
+    """Mức trùng chữ giữa tên mục và cụm chữ OCR: 2 = cả cụm đúng là tên, 1 = tên nằm nguyên vẹn trong cụm, 0 = chỉ gần giống.
+
+    Giữ ký hiệu ("%") và phân biệt theo từ, nên "Giá thuê - KV Trung tâm" không nằm trong "... KV ngoài Trung tâm".
+    """
+    def flat(text: str) -> str:
+        return strip_accents(normalize_label(text))
+
+    key = flat(term)
+    if key in (flat(line), flat(_strip_marker_junk(line))):
+        return 2
+    return 1 if re.search(rf"(?<![^\W_]){re.escape(key)}(?![^\W_])", flat(line)) else 0
+
+
 def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_LegendEntry]:
     """Tìm các mục chú giải (chữ + marker) trên ảnh gốc.
 
     - Có `legend`: so khớp mờ từng mục với các cụm chữ OCR (kể cả khi nhiều mục bị OCR gộp vào một
       dòng, ví dụ chú giải nằm ngang), rồi tìm marker bên trái. Tên mục thường lặp lại trong tiêu đề, nên ưu tiên
-      cụm chữ giống dòng chú giải, rồi cụm có marker màu; cụm không đạt cả hai bị bỏ.
+      cụm chữ giống dòng chú giải, rồi cụm trùng hẳn tên (`_name_tier`), rồi cụm có marker màu. Trùng chữ đứng trước
+      màu để mục có ô xám đậm không bị mục tên gần giống (ô có màu) chiếm chỗ.
     - Không có `legend`: coi mọi cụm chữ có marker màu ngay bên trái là một mục chú giải.
 
     Args:
@@ -527,7 +542,7 @@ def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_Lege
                    for d in lines if _strip_marker_junk(d.text) != d.text.strip()]
         candidates = lines + cleaned + _join_row_fragments(lines + cleaned, terms)
         for term in terms:
-            best: tuple[tuple[bool, bool, float], tuple[int, int, int, int]] | None = None
+            best: tuple[tuple[bool, int, bool, float], tuple[int, int, int, int]] | None = None
             for det in candidates:
                 score = fuzzy_score(term, det.text)
                 bbox = det.bbox
@@ -541,7 +556,7 @@ def _locate_legend_entries(image: Image.Image, legend: Any = None) -> list[_Lege
                 colored = _find_marker_near_text(arr, bg, bbox, require_color=True) is not None
                 if not (like or colored):     # chỉ là chữ nhắc tên mục trong tiêu đề/chú thích
                     continue
-                rank = (like, colored, score)
+                rank = (like, _name_tier(term, det.text), colored, score)
                 if best is None or rank > best[0]:
                     best = (rank, bbox)
             if best is None:
@@ -1230,6 +1245,29 @@ class MaskInfo(dict):
         return "{" + ", ".join(parts) + "}"
 
 
+class LabeledImage(Image.Image):
+    """Ảnh đánh số của `segment_and_mark`: ảnh PIL bình thường, nhưng lặp/lấy chỉ số thì báo đúng thứ tự trả về.
+
+    Model hay viết `masks, labeled_image = segment_and_mark(...)`; lỗi mặc định "'Image' object is not iterable" không
+    nói nguyên nhân nên nó lặp lại nhiều bước.
+    """
+
+    _HINT = ("đây là ảnh đã đánh số, không phải danh sách mask. segment_and_mark trả về theo thứ tự "
+             "(labeled_image, masks): viết `labeled_image, masks = segment_and_mark(...)`.")
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __iter__(self):
+        raise TypeError(self._HINT)
+
+    def __len__(self) -> int:
+        raise TypeError(self._HINT)
+
+    def __getitem__(self, key: Any):
+        raise TypeError(self._HINT)
+
+
 @chart_tool("universal")
 def segment_and_mark(
     image: Image.Image,
@@ -1300,6 +1338,7 @@ def segment_and_mark(
         draw_label(draw, (x - font_size / 3, y - font_size / 2), str(m["label"]), size=font_size)
     if note:
         labeled = add_caption_banner(labeled, f"segment_and_mark: {len(masks)} masks{note}")
+    labeled.__class__ = LabeledImage
     return labeled, [MaskInfo(m) for m in masks]
 
 
@@ -1523,6 +1562,21 @@ def _complete_ticks(
     return ordered, [pairs[v] for v in ordered], added
 
 
+# Mốc trục y nằm cách mép ảnh không quá tỉ lệ này; mốc trục x thật trải trong vùng vẽ ở giữa
+_Y_LABEL_MARGIN = 0.12
+
+
+def _only_margin_numbers(values: list[float], pixels: list[int], tickers: list[str], width: int) -> bool:
+    """Mọi số "trục x" tìm được đều nằm ở hai mép ảnh và không phải mốc x của metadata.
+
+    Trục x ghi ngày/tháng thì dải đáy chỉ còn hai nhãn dưới cùng của trục y, và trả chúng về khiến model suy vị trí sai.
+    """
+    if any(_Y_LABEL_MARGIN * width <= p <= (1 - _Y_LABEL_MARGIN) * width for p in pixels):
+        return False
+    known = [parse_tick_value(t, number_lang_hint()) for t in tickers]
+    return sum(any(k is not None and abs(v - k) <= 1e-6 * max(1.0, abs(k)) for k in known) for v in values) < 2
+
+
 @chart_tool("universal")
 def axis_localizer(
     image: Image.Image,
@@ -1549,7 +1603,7 @@ def axis_localizer(
         Cặp (axis_values, axis_pixel_positions) sắp theo giá trị tăng dần.
 
     Raises:
-        ValueError: Nếu không tìm đủ 2 mốc số sau các lần thử.
+        ValueError: Nếu không tìm đủ 2 mốc số sau các lần thử, hoặc trục x chỉ nhặt được số của trục y hai bên.
     """
     image = ensure_pil(image)
     if axis not in ("x", "y", "right_y"):
@@ -1596,6 +1650,12 @@ def axis_localizer(
             f"axis_localizer: chỉ tìm được {len(values)} mốc số trên trục '{axis}'. "
             f"OCR đọc được: {seen_texts[:25]}. Hãy thử axis_threshold lớn hơn, truyền axis_tickers, "
             "hoặc dùng trục khác."
+        )
+
+    if axis == "x" and _only_margin_numbers(values, pixels, tickers, image.width):
+        raise ValueError(
+            f"axis_localizer: trục x không có mốc số; các số đọc được {values} tại pixel {pixels} là mốc của trục y ở hai "
+            "mép ảnh. Trục x ghi chữ/thời gian thì định vị bằng ticker_label (get_bar, get_edgepoints)."
         )
 
     vis = image.copy()

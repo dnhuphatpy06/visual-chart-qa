@@ -46,6 +46,24 @@ class ChartTypeInfo:
 
 
 _BAR_STRAT_EN = "annotate_legend + get_marker_rgb (if several series) -> get_bar(rgb_of_interest, ticker_label) -> check the verification image -> compute_bar_height(bar, y_axis_tickers=metadata['y_axis_tickers']). To count, sum or compare shares over many categories, loop over the category tick labels and call get_bar for each one; with a single series do NOT pass a color (negative bars often use another color)."
+_COMBO_STRAT_EN = (
+    "Pick the axis by the UNIT and NAME of the quantity asked (axis titles, legend, axis title colors), not the left axis by default. "
+    "Bars and a line may share one color: they are different quantities, decide which one the question is about first. "
+    "Negative bars often use a color that is not in the legend: with a single bar series do NOT pass a color. "
+    "If quarters/months repeat under year labels, add the year to ticker_label (e.g. 'Quý 3/2024'). "
+    "To count or find the tallest/shortest bar, call get_bar without ticker_label: it prints every bar. "
+    "Bars on the right axis: get_bar(..., bar_orientation='vertical-right') + compute_bar_height(..., 'vertical-right'); "
+    "lines on the right axis: axis_localizer(axis='right_y')."
+)
+_COMBO_STRAT_VI = (
+    "Chọn trục theo ĐƠN VỊ và TÊN của đại lượng được hỏi (tên trục, chú giải, màu tên trục), không mặc định trục trái. "
+    "Cột và đường có thể cùng màu: đó là hai đại lượng khác nhau, xác định câu hỏi về cột hay đường trước khi đọc. "
+    "Cột âm thường có màu không có trong chú giải: biểu đồ chỉ một chuỗi cột thì KHÔNG truyền màu. "
+    "Quý/tháng lặp lại dưới các nhãn năm thì ghi ticker_label kèm năm (vd 'Quý 3/2024'). "
+    "Đếm hoặc tìm cột cao/thấp nhất: gọi get_bar không có ticker_label, tool in ra mọi cột. "
+    "Cột theo trục phải: get_bar(..., bar_orientation='vertical-right') + compute_bar_height(..., 'vertical-right'); "
+    "đường theo trục phải: axis_localizer(axis='right_y')."
+)
 _BAR_STRAT_VI = "annotate_legend + get_marker_rgb (nếu nhiều chuỗi) -> get_bar(rgb_of_interest, ticker_label) -> kiểm tra ảnh -> compute_bar_height(bar, y_axis_tickers=metadata['y_axis_tickers']). Đếm, cộng hay tính tỉ lệ qua nhiều hạng mục thì lặp trên các mốc của trục hạng mục và gọi get_bar cho từng mốc; biểu đồ một chuỗi thì KHÔNG truyền màu (cột âm thường khác màu)."
 
 CHART_TYPES: dict[str, ChartTypeInfo] = {
@@ -194,8 +212,8 @@ CHART_TYPES: dict[str, ChartTypeInfo] = {
             "combination", "combination", "combination / multi-axes chart", "biểu đồ kết hợp / nhiều trục",
             "Several chart types (e.g. bars + lines) sharing the x-axis, often with a second y-axis on the right; each series is read against ITS OWN axis.",
             "Nhiều dạng biểu đồ (vd cột + đường) dùng chung trục x, thường có trục y thứ hai bên phải; mỗi chuỗi đọc theo TRỤC CỦA NÓ.",
-            "Identify which axis a series uses (legend / axis title colors). Bars on the right axis: get_bar(..., bar_orientation='vertical-right') + compute_bar_height(..., 'vertical-right'); lines on the right axis: axis_localizer(axis='right_y').",
-            "Xác định chuỗi dùng trục nào (chú giải / màu tên trục). Cột theo trục phải: get_bar(..., bar_orientation='vertical-right') + compute_bar_height(..., 'vertical-right'); đường theo trục phải: axis_localizer(axis='right_y').",
+            _COMBO_STRAT_EN,
+            _COMBO_STRAT_VI,
         ),
         ChartTypeInfo(
             "other", "other", "other chart", "loại biểu đồ khác",

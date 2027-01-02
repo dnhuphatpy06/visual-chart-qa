@@ -173,6 +173,7 @@ def match_legend_label(
 ) -> tuple[int | None, list[tuple[int, float]]]:
     """Chọn tên mục chú giải ứng với `query`: khớp chính xác trước, chỉ nhận sai lệch nhỏ kiểu lỗi OCR.
 
+    0. Trùng nhau khi chỉ bỏ hoa/thường và khoảng trắng (còn ký hiệu): chọn luôn, nên "USDVND" ≠ "USDVND %".
     1. Trùng nhau sau khi bỏ hoa/thường, dấu, khoảng trắng và dấu câu: chọn luôn.
     2. Không có thì xét các tên có `fuzzy_score >= min_score` và không mâu thuẫn về số (`digits_compatible`); chỉ chọn
        khi có đúng một tên đạt, hoặc tên cao nhất hơn tên nhì ít nhất `min_gap` điểm.
@@ -188,6 +189,10 @@ def match_legend_label(
         (chỉ số tên được chọn hoặc None, danh sách (chỉ số, điểm) sắp theo điểm giảm dần).
     """
     ranked = sorted(((i, fuzzy_score(query, n)) for i, n in enumerate(names)), key=lambda t: -t[1])
+    raw = normalize_label(query).replace(" ", "")
+    literal = [i for i, n in enumerate(names) if raw and normalize_label(n).replace(" ", "") == raw]
+    if len(literal) == 1:
+        return literal[0], ranked
     key = compact_label(query)
     exact = [i for i, n in enumerate(names) if key and compact_label(n) == key]
     if len(exact) == 1:
